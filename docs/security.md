@@ -154,3 +154,13 @@ Because return routing maps clients by UDP `IP:port`, an attacker sharing a NAT 
 - **Bind `-backend` narrowly:** Point `-backend` at loopback (`127.0.0.1:<port>`) or a tightly scoped local interface serving only the intended QUIC application.
 - **Authenticate clients at the application layer:** A relay hostname (`<route-id>.<domain>`) is not a secret—it appears in plaintext SNI and DNS queries. Always enforce application-level authentication and authorization inside your backend service.
 - **Validate backend identity strictly on clients:** Ensure QUIC, HTTP/3, and WebTransport clients verify the backend's certificate chain or pinned leaf hash against `<route-id>.<domain>`. When using WebTransport certificate pinning (`certificateHash` in `pkg/browser` or `web/client.mjs`), deliver the 32-byte SHA-256 leaf digest over a trusted out-of-band channel and rotate the leaf certificate within WebTransport's 14-day validity limit.
+
+## Native handoff
+
+The optional handoff path is a public HTTPS service. Anyone with a native
+HTTP client can request an offer. The service receives the ticket on
+redemption and can correlate requests by address and time. The encrypted
+route stays in the invitation fragment. Anyone holding the full invitation
+can recover the route before expiry. The peers authenticate each other on
+their native connection. A native offer grants no browser relay bandwidth.
+See [native handoff](native-handoff.md) for lifetimes and origin selection.

@@ -6,6 +6,7 @@ require (
 	github.com/quic-go/quic-go v0.59.0
 	golang.org/x/crypto v0.59.0
 	neuroplast.io/web-derp/pkg/endpoint v0.0.0
+	neuroplast.io/web-derp/pkg/handoff v0.0.0
 )
 
 require (
@@ -16,3 +17,5 @@ require (
 )
 
 replace neuroplast.io/web-derp/pkg/endpoint => ./pkg/endpoint
+
+replace neuroplast.io/web-derp/pkg/handoff => ./pkg/handoff

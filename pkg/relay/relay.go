@@ -115,10 +115,10 @@ func (r *router) deletePending(addr netip.AddrPort) {
 // Serve routes public QUIC v1 and v2 datagrams to authenticated endpoints under domain.
 // The caller owns both UDP sockets and supplies the held link's TLS certificate.
 func Serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketConn, domain string, certificate tls.Certificate) error {
-	return serve(ctx, public, controlSocket, domain, certificate, nil, nil)
+	return serve(ctx, public, controlSocket, domain, certificate, nil, nil, false)
 }
 
-func serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketConn, domain string, certificate tls.Certificate, https net.Listener, admission *issuer) error {
+func serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketConn, domain string, certificate tls.Certificate, https net.Listener, admission *issuer, nativeHandoff bool) error {
 	suffix := strings.ToLower(strings.TrimSuffix(domain, "."))
 	if suffix == "" || strings.ContainsAny(suffix, ":/* ") {
 		return fmt.Errorf("invalid routing domain %q", domain)
@@ -135,8 +135,12 @@ func serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketCon
 		_ = ln.Close()
 		wg.Wait()
 	}()
-	if admission != nil {
-		server := &http.Server{Handler: r, TLSConfig: &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS13}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
+	if https != nil {
+		handler, err := httpsHandler(r, nativeHandoff)
+		if err != nil {
+			return err
+		}
+		server := &http.Server{Handler: handler, TLSConfig: &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS13}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
 		done := make(chan struct{})
 		go func() { defer close(done); cancel(server.ServeTLS(https, "", "")) }()
 		defer func() { _ = server.Close(); <-done }()

@@ -93,6 +93,8 @@ Starts the public QUIC v1/v2 SNI router and the control listener for connectors.
 | `-domain` | *(required)* | Routing DNS suffix without a port |
 | `-cert` | *(required)* | Control TLS certificate PEM (also serves `-admission` HTTPS when enabled) |
 | `-key` | *(required)* | Control TLS private key PEM |
+| `-https` | *(disabled)* | Shared HTTPS TCP listener for browser admission, native handoff, or both |
+| `-native-handoff` | `false` | Enable the [native handoff handler](native-handoff.md) on the HTTPS listener |
 | `-admission` | *(disabled)* | HTTPS TCP listen address for browser-only route admission (requires `-allow-origins`) |
 | `-allow-origins` | *(disabled)* | Comma-separated exact page origins allowed to request admission tickets |
 | `-admission-rate` | `0` *(default 30)* | Admission attempts per minute per IPv4 address or IPv6 `/64` |

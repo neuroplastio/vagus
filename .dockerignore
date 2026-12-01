@@ -11,6 +11,8 @@
 !pkg/relay/**
 !pkg/endpoint/
 !pkg/endpoint/**
+!pkg/handoff/
+!pkg/handoff/**
 *.pem
 **/*.pem
 *.key

@@ -30,11 +30,12 @@ The relay sees SNI hostnames, IP addresses and ports, packet sizes, and timing. 
 
 | Path | Module / runtime | Purpose |
 | --- | --- | --- |
+| [`pkg/handoff`](docs/native-handoff.md) | `neuroplast.io/web-derp/pkg/handoff` (standalone Go module) | Issue and resolve native tailcat invitations using the standard library |
 | [`pkg/endpoint`](docs/go-integration.md) | `neuroplast.io/web-derp/pkg/endpoint` (standalone Go module) | Outbound connector (`Dial`, `Endpoint.ForwardUDP`, `RouteID`) for embedding in a backend service |
 | [`pkg/relay`](docs/go-integration.md#pkgrelay) | `neuroplast.io/web-derp` (root Go module) | Public QUIC v1/v2 SNI relay (`Serve`) |
 | [`pkg/browser`](docs/browser.md) | `neuroplast.io/web-derp/pkg/browser` (standalone Go/TinyGo Wasm module) | Browser WebTransport client (`Dial`, `Session`, `Stream`) with zero Go dependencies |
 | [`pkg/browser/web`](docs/browser.md#using-the-javascript-and-typescript-bridge-directly) | ESM JavaScript + TypeScript (`client.mjs`, `client.d.mts`) | Native `WebTransport` bridge (`dial`, `install`) for JS/TS apps and Go/TinyGo Wasm |
-| [`cmd/web-derp`](docs/operations.md#cli-reference) | CLI binary (`relay`, `connect`, `keygen`, `bootstrap`) | Standalone relay server, connector sidecar, and credential utilities |
+| [`cmd/web-derp`](docs/operations.md#cli-reference) | CLI binary (`relay`, `connect`, `keygen`, `bootstrap`, `handoff`) | Standalone relay server, connector sidecar, and credential utilities |
 
 ## Try it locally
 
@@ -45,7 +46,7 @@ mise install
 mise exec -- make check build
 ```
 
-`make check` runs the native race tests, JavaScript bridge tests, lint for all three Go modules, and a TinyGo build of the example page. The loopback integration test forwards real QUIC traffic through a relay to a separate echo server.
+`make check` runs the native race tests, JavaScript bridge tests, lint for all four Go modules, and a TinyGo build of the example page. The loopback integration test forwards real QUIC traffic through a relay to a separate echo server.
 
 To attach your own service, run `./web-derp bootstrap -dir ./local-state` once to create the local relay certificate and endpoint identity (printing the endpoint's route ID). The [local setup guide](docs/local-setup.md) shows how to start both processes and connect a client.
 
@@ -61,10 +62,8 @@ For a container deployment, see the [Compose example](docker-compose.yaml) and [
 - [**Security and threat model**](docs/security.md) — Trust boundaries, cryptographic controls, threat analysis, and operator hardening checklist.
 - [**Browser integration**](docs/browser.md) — TinyGo, JavaScript and TypeScript clients, pinning and the runnable echo page.
 - [**Go integration**](docs/go-integration.md) — Embedding `pkg/relay` and `pkg/endpoint` directly in Go applications.
+- [**Native handoff**](docs/native-handoff.md) — Hand native peers a tailcat route on the relay’s shared HTTPS listener.
 
 ## License
 
 Licensed under the Apache License 2.0. See [LICENSE](LICENSE).
-
-Native peers can use the optional HTTPS handoff to exchange a tailcat route
-before dialing each other. [Native handoff spike](docs/native-handoff.md)

@@ -103,14 +103,7 @@ func newIssuer(policy Admission) (*issuer, error) {
 // ServeAdmitted enables ticket-only routing for every attached endpoint.
 // The certificate must also authenticate the browser-facing HTTPS hostname.
 func ServeAdmitted(ctx context.Context, public *net.UDPConn, control net.PacketConn, domain string, cert tls.Certificate, https net.Listener, policy Admission) error {
-	if https == nil {
-		return errors.New("missing admission HTTPS listener")
-	}
-	i, err := newIssuer(policy)
-	if err != nil {
-		return err
-	}
-	return serve(ctx, public, control, domain, cert, https, i)
+	return ServeHTTPS(ctx, public, control, domain, cert, https, HTTPSOptions{Admission: &policy})
 }
 
 func (i *issuer) deleteRate(key netip.Prefix) {

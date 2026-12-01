@@ -18,12 +18,13 @@ services:
       - -key=/keys/control.key
       # Setting ADMISSION_ORIGINS requires tickets for every route.
       - -allow-origins=${ADMISSION_ORIGINS:-}
-      - -admission=${ADMISSION_ORIGINS:+:19453}
+      - -https=${RELAY_HTTPS_LISTEN:-${ADMISSION_ORIGINS:+:19453}}
+      - -native-handoff=${NATIVE_HANDOFF:-false}
       - -admission-rate=${ADMISSION_RATE:-0}
     ports:
       - "${PUBLIC_PORT:-443}:19452/udp"
       - "${CONTROL_PORT:-19451}:19451/udp"
-      # With admission enabled, uncomment to publish the HTTPS listener.
+      # With admission or handoff enabled, uncomment to publish shared HTTPS.
       # - "${ADMISSION_PORT:-443}:19453/tcp"
     volumes:
       - type: bind

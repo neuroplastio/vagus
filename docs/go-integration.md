@@ -27,6 +27,12 @@ flowchart LR
 
 For browser-side Go/TinyGo Wasm clients (`neuroplast.io/web-derp/pkg/browser`), see [Browser integration](browser.md).
 
+For a relay built with local module replacements, also replace
+`neuroplast.io/web-derp/pkg/handoff` with the checkout’s `pkg/handoff`.
+`relay.ServeHTTPS` accepts a TCP listener and `relay.HTTPSOptions`.
+Set `Admission` to a browser policy, `NativeHandoff` to enable native
+offers, or both. See the [native client API](native-handoff.md#embed-in-a-native-client).
+
 ## API reference
 
 ### `pkg/endpoint`

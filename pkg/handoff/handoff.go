@@ -107,6 +107,9 @@ func exchange(ctx context.Context, h *http.Client, u *url.URL, b []byte, status,
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
+	if h == nil {
+		h = http.DefaultClient
+	}
 	client := *h
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	res, err := client.Do(req)
@@ -132,6 +135,8 @@ func validRoute(s string) bool {
 	return err == nil && !strings.ContainsAny(b, "\r\n")
 }
 
+// Offer seals a native route into a five-minute invitation. origin is the
+// trusted HTTPS origin. A nil client uses http.DefaultClient.
 func Offer(ctx context.Context, h *http.Client, origin, route string) (string, error) {
 	if !validRoute(route) {
 		return "", errors.New("expected a tailnet:tc route")
@@ -154,6 +159,8 @@ func Offer(ctx context.Context, h *http.Client, origin, route string) (string, e
 	return u.String(), nil
 }
 
+// Resolve redeems an invitation at its expected HTTPS origin and returns a
+// tailnet route. It does not dial or authorize the peer.
 func Resolve(ctx context.Context, h *http.Client, origin, offer string) (string, error) {
 	u, err := service(origin)
 	if err != nil {

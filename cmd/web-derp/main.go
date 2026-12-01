@@ -75,7 +75,9 @@ func runRelay(ctx context.Context, args []string) error {
 	domain := f.String("domain", "", "routing DNS suffix without a port")
 	certFile := f.String("cert", "", "control TLS certificate PEM")
 	keyFile := f.String("key", "", "control TLS private key PEM")
-	https := f.String("admission", "", "HTTPS TCP listen address for browser-only route admission")
+	https := f.String("https", "", "shared HTTPS listen address for native handoff and/or browser admission")
+	native := f.Bool("native-handoff", false, "serve native tailcat handoff on the HTTPS listener")
+	admission := f.String("admission", "", "HTTPS TCP listen address for browser-only route admission")
 	origins := f.String("allow-origins", "", "comma-separated exact page origins")
 	rate := f.Int("admission-rate", 0, "attempts per minute per IPv4 address or IPv6 /64 (default 30)")
 	secretFile := f.String("turnstile-secret-file", "", "require a Turnstile challenge using this secret file")
@@ -103,11 +105,15 @@ func runRelay(ctx context.Context, args []string) error {
 		return err
 	}
 	defer func() { _ = ctrl.Close() }()
-	if *https != "" || *origins != "" || *secretFile != "" || *rate != 0 {
-		if *https == "" || *origins == "" {
-			return errors.New("-admission and -allow-origins must be set together")
+	if *admission != "" {
+		if *https != "" || *origins == "" {
+			return errors.New("-admission requires -allow-origins and cannot be combined with -https")
 		}
-		policy := relay.Admission{Origins: strings.Split(*origins, ","), AttemptsPerMinute: *rate}
+		*https = *admission
+	}
+	options := relay.HTTPSOptions{NativeHandoff: *native}
+	if *origins != "" {
+		options.Admission = &relay.Admission{Origins: strings.Split(*origins, ","), AttemptsPerMinute: *rate}
 		if *secretFile != "" {
 			b, err := os.ReadFile(*secretFile)
 			if err != nil {
@@ -117,14 +123,21 @@ func runRelay(ctx context.Context, args []string) error {
 			if secret == "" {
 				return errors.New("empty Turnstile secret")
 			}
-			policy.Verify = turnstile(secret, &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }})
+			options.Admission.Verify = turnstile(secret, &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }})
 		}
+	} else if *rate != 0 || *secretFile != "" {
+		return errors.New("browser admission settings require -allow-origins")
+	}
+	if *https != "" {
 		tcp, err := net.Listen("tcp", *https)
 		if err != nil {
 			return err
 		}
 		defer func() { _ = tcp.Close() }()
-		return relay.ServeAdmitted(ctx, pub, ctrl, *domain, cert, tcp, policy)
+		return relay.ServeHTTPS(ctx, pub, ctrl, *domain, cert, tcp, options)
+	}
+	if options.Admission != nil || *native {
+		return errors.New("enabled HTTPS services require -https or -admission")
 	}
 	return relay.Serve(ctx, pub, ctrl, *domain, cert)
 }
