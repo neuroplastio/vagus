@@ -127,7 +127,7 @@ func exchange(ctx context.Context, h *http.Client, u *url.URL, b []byte, status,
 	return out, nil
 }
 func validRoute(s string) bool {
-	b, ok := strings.CutPrefix(s, "tailnet:tc")
+	b, ok := strings.CutPrefix(s, "derp:tc")
 	if !ok || b == "" || len(s) > maxRoute {
 		return false
 	}
@@ -139,7 +139,7 @@ func validRoute(s string) bool {
 // trusted HTTPS origin. A nil client uses http.DefaultClient.
 func Offer(ctx context.Context, h *http.Client, origin, route string) (string, error) {
 	if !validRoute(route) {
-		return "", errors.New("expected a tailnet:tc route")
+		return "", errors.New("expected a derp:tc route")
 	}
 	u, err := service(origin)
 	if err != nil {
@@ -160,7 +160,7 @@ func Offer(ctx context.Context, h *http.Client, origin, route string) (string, e
 }
 
 // Resolve redeems an invitation at its expected HTTPS origin and returns a
-// tailnet route. It does not dial or authorize the peer.
+// derp: route. It does not dial or authorize the peer.
 func Resolve(ctx context.Context, h *http.Client, origin, offer string) (string, error) {
 	u, err := service(origin)
 	if err != nil {

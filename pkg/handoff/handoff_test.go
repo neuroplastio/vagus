@@ -22,7 +22,7 @@ func TestNativeRoundTrip(t *testing.T) {
 	sizes := make(chan int64, 4)
 	h := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { sizes <- r.ContentLength; server.ServeHTTP(w, r) }))
 	defer h.Close()
-	route := "tailnet:tcYWJj"
+	route := "derp:tcYWJj"
 	offer, err := Offer(context.Background(), h.Client(), h.URL, route)
 	if err != nil {
 		t.Fatal(err)

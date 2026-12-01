@@ -24,7 +24,7 @@ For a dedicated listener or an existing installation, the standalone command
 `web-derp handoff serve -listen :19451 -cert control.pem -key control.key`
 continues to serve the same protocol.
 
-With a native listener already running, send its `tailnet:tc…` route to
+With a native listener already running, send its `derp:tc…` route to
 `web-derp handoff offer -relay https://control.example` on stdin.
 Privately deliver the resulting URL. On the other machine, feed that URL to
 `web-derp handoff resolve -relay https://control.example` on stdin.
