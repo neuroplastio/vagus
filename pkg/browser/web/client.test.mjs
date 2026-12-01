@@ -19,11 +19,13 @@ test("passes the exact certificate digest or uses browser PKI", async t => {
   });
   const url = "https://service.example/echo";
   const pin = new Uint8Array(32).fill(17);
-  assert.deepEqual((await dial(url, { certificateHash: pin })).options, {
-    serverCertificateHashes: [{ algorithm: "sha-256", value: pin }],
+  const next = new Uint8Array(32).fill(18);
+  assert.deepEqual((await dial(url, { certificateHashes: [pin, next] })).options, {
+    serverCertificateHashes: [{ algorithm: "sha-256", value: pin }, { algorithm: "sha-256", value: next }],
   });
   assert.deepEqual((await dial(url)).options, {});
-  await assert.rejects(dial(url, { certificateHash: new Uint8Array(31) }), TypeError);
+  await assert.rejects(dial(url, { certificateHashes: [new Uint8Array(31)] }), TypeError);
+  await assert.rejects(dial(url, { certificateHashes: [] }), TypeError);
 });
 
 test("canceling an in-flight handshake closes the native transport", async t => {
@@ -60,7 +62,7 @@ test("admission rewrites only the hostname and forwards the endpoint challenge",
       assert.deepEqual(opts.serverCertificateHashes[0].value, pin);
     }
   });
-  const session = await dial(url, {admissionURL: api, certificateHash: pin,
+  const session = await dial(url, {admissionURL: api, certificateHashes: [pin],
     getChallenge: async endpoint => { assert.equal(endpoint, id); return "token"; }});
   assert.equal(session.target, url.replace(id, label + "." + id));
 });

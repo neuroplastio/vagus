@@ -34,16 +34,18 @@ async function admittedURL(url, admissionURL, getChallenge, signal) {
   return target.href;
 }
 
-// The URL names the backend's public route. The optional pin authenticates
-// the backend leaf certificate, including when a relay forwards the traffic.
-export async function dial(url, { certificateHash, signal, admissionURL, getChallenge } = {}) {
+// The URL names the backend's public route. The optional pins authenticate
+// the backend leaf certificate, including when a relay forwards the traffic:
+// any one of them may match, so a backend can rotate its certificate.
+export async function dial(url, { certificateHashes, signal, admissionURL, getChallenge } = {}) {
   signal?.throwIfAborted();
   const options = {};
-  if (certificateHash !== undefined) {
-    if (!(certificateHash instanceof Uint8Array) || certificateHash.length !== 32) {
-      throw new TypeError("certificateHash must contain 32 SHA-256 digest bytes");
+  if (certificateHashes !== undefined) {
+    if (!Array.isArray(certificateHashes) || certificateHashes.length === 0 ||
+      certificateHashes.some(h => !(h instanceof Uint8Array) || h.length !== 32)) {
+      throw new TypeError("certificateHashes must hold one or more 32-byte SHA-256 digests");
     }
-    options.serverCertificateHashes = [{ algorithm: "sha-256", value: certificateHash }];
+    options.serverCertificateHashes = certificateHashes.map(value => ({ algorithm: "sha-256", value }));
   }
   if (getChallenge && !admissionURL) throw new TypeError("getChallenge requires admissionURL");
   if (admissionURL) url = await admittedURL(url, admissionURL, getChallenge, signal);

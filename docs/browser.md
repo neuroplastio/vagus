@@ -246,12 +246,14 @@ func attachButton(btn js.Value, url string, pin *[32]byte) {
 ```go
 package browser // import "neuroplast.io/web-derp/pkg/browser"
 
-func Dial(ctx context.Context, url string, certificateHash *[32]byte) (*Session, error)
-func DialAdmitted(ctx context.Context, url string, certificateHash *[32]byte, admissionURL string) (*Session, error)
+func Dial(ctx context.Context, url string, certificateHashes [][32]byte) (*Session, error)
+func DialAdmitted(ctx context.Context, url string, certificateHashes [][32]byte, admissionURL string) (*Session, error)
+func FetchDetails(ctx context.Context, admissionURL, routeID string) ([]byte, error)
 
 type Session struct { /* unexported fields */ }
 func (s *Session) OpenStream() (*Stream, error)
 func (s *Session) Close() error
+func (s *Session) Done() <-chan struct{}
 
 type Stream struct { /* unexported fields */ }
 func (s *Stream) Read(b []byte) (int, error)
@@ -262,12 +264,14 @@ func (s *Stream) Close() error
 
 Behavioral details:
 
-- **`Dial(ctx, url, certificateHash)` / `DialAdmitted(ctx, url, certificateHash, admissionURL)`:**
+- **`Dial(ctx, url, certificateHashes)` / `DialAdmitted(ctx, url, certificateHashes, admissionURL)`:**
   - Bounds the WebTransport handshake (and admission request/challenge, when used) with `ctx` via a JS `AbortController`. If `ctx` cancels right as `session.ready` resolves, `Dial` closes the session before returning `ctx.Err()`.
-  - `certificateHash == nil` uses standard browser PKI; a non-nil `*[32]byte` pins the DER leaf SHA-256 digest.
+  - No `certificateHashes` uses standard browser PKI; otherwise the DER leaf's SHA-256 digest must be one of them, so a backend can rotate its certificate while a browser holds the old and new pins.
   - `DialAdmitted` requests a fresh single-use ticket from `admissionURL` before dialing (see [Browser route admission](admission.md)).
 - **`Session`:**
   - Multiplexes client-opened bidirectional streams via `OpenStream()`.
+  - `Done()` is closed when the session ends, closed by either side or lost.
+- **`FetchDetails(ctx, admissionURL, routeID)`:** reads the details the endpoint last published at that relay (`Endpoint.Publish`), or `ErrNoDetails`. They are opaque bytes the endpoint sent: verify them before trusting them.
   - `Close()` closes the underlying `WebTransport` session, terminates all open streams, and interrupts pending stream I/O. Repeated calls are safe.
 - **`Stream`:**
   - Implements `io.ReadWriteCloser`; concurrent `Read` and `Write` calls progress independently.
@@ -289,7 +293,7 @@ export type AdmissionOptions = {
 };
 
 export function dial(url: string, options?: AdmissionOptions & {
-  certificateHash?: Uint8Array<ArrayBuffer>;
+  certificateHashes?: Uint8Array<ArrayBuffer>[];
   signal?: AbortSignal;
 }): Promise<WebTransport>;
 
@@ -316,7 +320,7 @@ const controller = new AbortController();
 const timer = setTimeout(() => controller.abort(), 10_000);
 
 const session = await dial("https://<route-id>.relay.example.com/echo", {
-  certificateHash: hexToBytes("<64-hex-char-sha256>"), // omit for browser PKI
+  certificateHashes: [hexToBytes("<64-hex-char-sha256>")], // omit for browser PKI
   signal: controller.signal,
 });
 clearTimeout(timer);

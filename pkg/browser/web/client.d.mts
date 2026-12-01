@@ -3,7 +3,7 @@ export type AdmissionOptions = {
   getChallenge?: (endpoint: string, signal?: AbortSignal) => Promise<string>;
 };
 export function dial(url: string, options?: AdmissionOptions & {
-  certificateHash?: Uint8Array<ArrayBuffer>;
+  certificateHashes?: Uint8Array<ArrayBuffer>[];
   signal?: AbortSignal;
 }): Promise<WebTransport>;
 export function details(admissionURL: string, id: string, options?: {

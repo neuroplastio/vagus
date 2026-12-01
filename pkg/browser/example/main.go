@@ -40,22 +40,22 @@ func main() {
 }
 
 func echo(url, hash, admission string) error {
-	var pin *[32]byte
+	var pins [][32]byte
 	if hash != "" {
 		b, err := hex.DecodeString(hash)
 		if err != nil || len(b) != 32 {
 			return errors.New("enter the 64 hex digits of the backend certificate SHA-256")
 		}
-		pin = (*[32]byte)(b)
+		pins = [][32]byte{[32]byte(b)}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	var session *browser.Session
 	var err error
 	if admission != "" {
-		session, err = browser.DialAdmitted(ctx, url, pin, admission)
+		session, err = browser.DialAdmitted(ctx, url, pins, admission)
 	} else {
-		session, err = browser.Dial(ctx, url, pin)
+		session, err = browser.Dial(ctx, url, pins)
 	}
 	if err != nil {
 		return err

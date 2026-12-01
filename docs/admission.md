@@ -27,12 +27,16 @@ import { dial } from "./client.mjs";
 
 const session = await dial(backendURL, {
   admissionURL: "https://control.relay.example.com",
-  certificateHash: pairedBackendHash,
+  certificateHashes: [pairedBackendHash],
   signal,
 });
 ```
 
-For TinyGo, call `browser.DialAdmitted(ctx, backendURL, pin, admissionURL)`. Alternatively, configure all Go dials at startup with `install({ admissionURL })`. The [echo page](../pkg/browser/example/index.html) accepts an admission URL. If the page uses a Content Security Policy, its `connect-src` must allow both the HTTPS issuer and routed WebTransport destinations.
+For TinyGo, call `browser.DialAdmitted(ctx, backendURL, pins, admissionURL)`. Alternatively, configure all Go dials at startup with `install({ admissionURL })`. The [echo page](../pkg/browser/example/index.html) accepts an admission URL. If the page uses a Content Security Policy, its `connect-src` must allow both the HTTPS issuer and routed WebTransport destinations.
+
+## Endpoint details
+
+An endpoint can publish up to 4 KiB of details for browsers (`Endpoint.Publish`): what a page needs to dial it, such as its current certificate hashes, signed by a key the page already trusts. The relay serves the latest at `GET /v1/details/<route-id>` on the admission origin, to allowed origins only and under the same per-source rate limit, and forgets them when the endpoint's link ends. The relay never reads them, so it cannot vouch for them: the page verifies them before dialing. In JavaScript call `details(admissionURL, id)`; in TinyGo, `browser.FetchDetails`.
 
 ## How a ticket works
 

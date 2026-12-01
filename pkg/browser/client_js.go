@@ -51,23 +51,24 @@ func FetchDetails(ctx context.Context, admissionURL, routeID string) ([]byte, er
 // Done is closed when the session ends, closed by either side or lost.
 func (s *Session) Done() <-chan struct{} { return s.done }
 
-// Dial waits for the backend handshake. A nil certificateHash selects browser
-// PKI. A non-nil hash pins the SHA-256 digest of the DER-encoded backend leaf.
-// The context bounds the handshake. Close the returned session to end its lifetime.
-func Dial(ctx context.Context, url string, certificateHash *[32]byte) (*Session, error) {
-	return dial(ctx, url, certificateHash, "")
+// Dial waits for the backend handshake. No certificateHashes selects browser
+// PKI. Otherwise the SHA-256 digest of the DER-encoded backend leaf must be
+// one of them. The context bounds the handshake. Close the returned session
+// to end its lifetime.
+func Dial(ctx context.Context, url string, certificateHashes [][32]byte) (*Session, error) {
+	return dial(ctx, url, certificateHashes, "")
 }
 
 // DialAdmitted obtains a fresh hostname from the relay for this connection.
 // Install a getChallenge callback on the page when the relay requires one.
-func DialAdmitted(ctx context.Context, url string, certificateHash *[32]byte, admissionURL string) (*Session, error) {
+func DialAdmitted(ctx context.Context, url string, certificateHashes [][32]byte, admissionURL string) (*Session, error) {
 	if admissionURL == "" {
 		return nil, errors.New("browser: missing admission URL")
 	}
-	return dial(ctx, url, certificateHash, admissionURL)
+	return dial(ctx, url, certificateHashes, admissionURL)
 }
 
-func dial(ctx context.Context, url string, certificateHash *[32]byte, admissionURL string) (*Session, error) {
+func dial(ctx context.Context, url string, certificateHashes [][32]byte, admissionURL string) (*Session, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -81,8 +82,12 @@ func dial(ctx context.Context, url string, certificateHash *[32]byte, admissionU
 	if admissionURL != "" {
 		opts.Set("admissionURL", admissionURL)
 	}
-	if certificateHash != nil {
-		opts.Set("certificateHash", bytesToJS(certificateHash[:]))
+	if len(certificateHashes) > 0 {
+		hashes := js.Global().Get("Array").New(len(certificateHashes))
+		for i, h := range certificateHashes {
+			hashes.SetIndex(i, bytesToJS(h[:]))
+		}
+		opts.Set("certificateHashes", hashes)
 	}
 
 	ready := observe(dial.Invoke(url, opts))

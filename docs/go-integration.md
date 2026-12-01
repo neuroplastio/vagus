@@ -50,9 +50,18 @@ func Dial(
     mode string,
 ) (*Endpoint, error)
 
+func Probe(ctx context.Context, address string, config *tls.Config) (time.Duration, error)
+
+var ErrRouteHeld, ErrRelayFull error
+const MaxDetails = 4096
+
 type Endpoint struct { /* unexported fields */ }
 
 func (e *Endpoint) ForwardUDP(ctx context.Context, backend *net.UDPAddr) error
+func (e *Endpoint) Publish(ctx context.Context, details []byte) error
+func (e *Endpoint) Done() <-chan struct{}
+func (e *Endpoint) Err() error
+func (e *Endpoint) RTT() time.Duration
 func (e *Endpoint) Close() error
 ```
 
@@ -63,6 +72,10 @@ func (e *Endpoint) Close() error
   - `signer`: Non-nil `crypto.Signer` whose public key is an `ed25519.PublicKey` (for example an `ed25519.PrivateKey` or HSM-backed signer).
   - `mode`: `endpoint.ModeStream` or `endpoint.ModeDatagram`.
   - The caller is responsible for calling `e.Close()`.
+  - Returns `ErrRouteHeld` when the relay already holds a link for this key (an earlier link, until the relay times it out), and `ErrRelayFull` when it serves no more endpoints.
+- **`Probe`:** Times one admission exchange with a relay without claiming a route, for ranking sites before registering.
+- **`Publish`:** Replaces the details the relay serves browsers for this route at `GET /v1/details/<route-id>` on its admission origin, at most `MaxDetails` bytes. The relay stores them as given until the link ends; sign what a browser should trust. Publish again after a reconnect.
+- **`Done` / `Err` / `RTT`:** `Done` is closed when the link ends, `Err` says why, and `RTT` is the link's smoothed round-trip time.
 - **`ForwardUDP`:**
   - Call **once** per `*Endpoint`.
   - `backend` must be a concrete `*net.UDPAddr` with a non-unspecified IP and non-zero port.
