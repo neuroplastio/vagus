@@ -38,6 +38,8 @@ const (
 	verbChallenge = "challenge"
 	verbProof     = "proof"
 	verbAdmitted  = "admitted"
+	verbDetails   = "details"
+	verbStored    = "stored"
 )
 
 type Link struct {
@@ -351,3 +353,101 @@ func (l *Link) Confirm() error {
 }
 
 func (l *Link) Close() error { return l.conn.CloseWithError(0, "") }
+
+// Ping measures one round trip on c: a hello for a throwaway key, timed to
+// the relay's challenge, which claims no route. The relay gives up on the
+// admission once c closes. Waiting for the challenge also confirms the
+// handshake before the caller closes c.
+func Ping(ctx context.Context, c *quic.Conn) (time.Duration, error) {
+	key, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return 0, err
+	}
+	s, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		return 0, err
+	}
+	defer s.CancelRead(0)
+	if err := s.SetDeadline(handshakeDeadline(ctx)); err != nil {
+		return 0, err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = s.SetDeadline(time.Now()) })
+	defer stop()
+	start := time.Now()
+	if err := control(s, verbHello, append([]byte{wireStream}, key...)); err != nil {
+		return 0, err
+	}
+	if nonce, err := response(s, verbChallenge); err != nil || len(nonce) != 32 {
+		if ctx.Err() != nil {
+			return 0, ctx.Err()
+		}
+		return 0, errors.New("missing admission challenge")
+	}
+	return time.Since(start), nil
+}
+
+// Conn is the link's QUIC connection.
+func (l *Link) Conn() *quic.Conn { return l.conn }
+
+// Publish replaces the details the relay serves for this link's route, on a
+// stream of its own, and waits for the relay to store them.
+func (l *Link) Publish(ctx context.Context, details []byte) error {
+	if len(details) == 0 || len(details) > MaxDetails {
+		return fmt.Errorf("details must hold 1 to %d bytes", MaxDetails)
+	}
+	s, err := l.conn.OpenStreamSync(ctx)
+	if err != nil {
+		return err
+	}
+	defer s.CancelRead(0)
+	if err := s.SetDeadline(handshakeDeadline(ctx)); err != nil {
+		return err
+	}
+	stop := context.AfterFunc(ctx, func() { _ = s.SetDeadline(time.Now()) })
+	defer stop()
+	if err := control(s, verbDetails, details); err != nil {
+		return err
+	}
+	_ = s.Close()
+	if _, err := response(s, verbStored); err != nil {
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		return err
+	}
+	return nil
+}
+
+// AcceptDetails waits for an endpoint's next published details and
+// acknowledges them once store has kept them.
+func AcceptDetails(ctx context.Context, c *quic.Conn, store func([]byte)) error {
+	s, err := c.AcceptStream(ctx)
+	if err != nil {
+		return err
+	}
+	defer s.CancelRead(0)
+	if err := s.SetDeadline(handshakeDeadline(ctx)); err != nil {
+		return err
+	}
+	b, err := readRecord(s, MaxDetails+16)
+	if err != nil {
+		return err
+	}
+	count, b, err := msgp.ReadArrayHeaderBytes(b)
+	if err != nil || count != 2 {
+		return errors.New("invalid details message")
+	}
+	v, b, err := msgp.ReadStringBytes(b)
+	if err != nil || v != verbDetails {
+		return errors.New("expected details")
+	}
+	details, left, err := msgp.ReadBytesBytes(b, nil)
+	if err != nil || len(left) != 0 || len(details) == 0 || len(details) > MaxDetails {
+		return errors.New("invalid details payload")
+	}
+	store(details)
+	if err := control(s, verbStored, nil); err != nil {
+		return err
+	}
+	return s.Close()
+}

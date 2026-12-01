@@ -54,6 +54,8 @@ func (p packet) release() {
 
 type connector struct {
 	outbound chan packet
+	// details are what the endpoint last published, nil before it has.
+	details atomic.Pointer[[]byte]
 }
 
 type route struct {
@@ -205,8 +207,14 @@ func (r *router) hold(ctx context.Context, c *quic.Conn) {
 		return
 	}
 	r.mu.Lock()
-	if r.endpoints[id] != nil || len(r.endpoints) >= maxEndpoints {
+	if r.endpoints[id] != nil {
 		r.mu.Unlock()
+		_ = c.CloseWithError(protocol.CodeRouteHeld, "route held")
+		return
+	}
+	if len(r.endpoints) >= maxEndpoints {
+		r.mu.Unlock()
+		_ = c.CloseWithError(protocol.CodeFull, "relay full")
 		return
 	}
 	attached := &connector{outbound: make(chan packet, 128)}
@@ -233,6 +241,17 @@ func (r *router) hold(ctx context.Context, c *quic.Conn) {
 	if l.Confirm() != nil {
 		return
 	}
+	// The endpoint publishes details for browsers on streams of their own.
+	sendWG.Add(1)
+	go func() {
+		defer sendWG.Done()
+		for {
+			err := protocol.AcceptDetails(c.Context(), c, func(b []byte) { attached.details.Store(&b) })
+			if err != nil && c.Context().Err() != nil {
+				return
+			}
+		}
+	}()
 	// A stalled endpoint must not block the public socket for every other route.
 	sendWG.Add(1)
 	go func() {

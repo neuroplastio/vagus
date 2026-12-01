@@ -27,8 +27,69 @@ const (
 // RouteID returns the DNS label an endpoint can claim with its public key.
 func RouteID(key ed25519.PublicKey) string { return protocol.RouteID(key) }
 
+// ErrRouteHeld is Dial's error when the relay already holds a link for the
+// signer's route: an earlier link of the same key, until it times out.
+var ErrRouteHeld = errors.New("the relay already holds this route")
+
+// ErrRelayFull is Dial's error when the relay serves no more endpoints.
+var ErrRelayFull = errors.New("the relay holds as many endpoints as it serves")
+
+// MaxDetails bounds what Publish takes.
+const MaxDetails = protocol.MaxDetails
+
 // Endpoint is an admitted outbound link. Each route is a separate UDP flow.
 type Endpoint struct{ link *protocol.Link }
+
+// Done is closed when the link ends, by Close, the relay or the network.
+func (e *Endpoint) Done() <-chan struct{} { return e.link.Conn().Context().Done() }
+
+// Err is why the link ended, or nil while it holds.
+func (e *Endpoint) Err() error { return context.Cause(e.link.Conn().Context()) }
+
+// RTT is the link's smoothed round-trip time to the relay.
+func (e *Endpoint) RTT() time.Duration { return e.link.Conn().ConnectionStats().SmoothedRTT }
+
+// Publish replaces the details the relay serves browsers for this route, at
+// GET /v1/details/<route ID> on its admission origin. They are opaque to the
+// relay: an endpoint signs what a browser should trust. At most MaxDetails
+// bytes. Publish again after a reconnect.
+func (e *Endpoint) Publish(ctx context.Context, details []byte) error {
+	return e.link.Publish(ctx, details)
+}
+
+// Probe measures the round trip to a relay's control address: a QUIC
+// handshake, then one admission exchange that claims no route.
+func Probe(ctx context.Context, address string, config *tls.Config) (time.Duration, error) {
+	if config == nil {
+		return 0, errors.New("relay TLS configuration required")
+	}
+	cfg := config.Clone()
+	cfg.NextProtos = []string{protocol.ALPN}
+	cfg.MinVersion = tls.VersionTLS13
+	c, err := quic.DialAddr(ctx, address, cfg, protocol.Config())
+	if err != nil {
+		return 0, err
+	}
+	rtt, err := protocol.Ping(ctx, c)
+	_ = c.CloseWithError(0, "probe")
+	return rtt, err
+}
+
+// refusal is the relay's reason for closing c during admission, as err or
+// the connection's end says it, if it gave one Dial names.
+func refusal(c *quic.Conn, err error) error {
+	var app *quic.ApplicationError
+	if !errors.As(err, &app) && !errors.As(context.Cause(c.Context()), &app) || !app.Remote {
+		return nil
+	}
+	switch app.ErrorCode {
+	case protocol.CodeRouteHeld:
+		return ErrRouteHeld
+	case protocol.CodeFull:
+		return ErrRelayFull
+	}
+	return nil
+}
 
 // Dial authenticates the relay with config and claims the identity of signer.
 // Use ModeStream or ModeDatagram for framing. The caller closes the returned endpoint.
@@ -52,6 +113,9 @@ func Dial(ctx context.Context, address string, config *tls.Config, signer crypto
 	}
 	l, err := protocol.Prove(ctx, c, mode, signer, key)
 	if err != nil {
+		if named := refusal(c, err); named != nil {
+			return nil, named
+		}
 		_ = c.CloseWithError(1, "admission failed")
 		return nil, err
 	}

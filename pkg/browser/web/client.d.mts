@@ -6,4 +6,7 @@ export function dial(url: string, options?: AdmissionOptions & {
   certificateHash?: Uint8Array<ArrayBuffer>;
   signal?: AbortSignal;
 }): Promise<WebTransport>;
+export function details(admissionURL: string, id: string, options?: {
+  signal?: AbortSignal;
+}): Promise<Uint8Array<ArrayBuffer> | null>;
 export function install(options?: AdmissionOptions): void;

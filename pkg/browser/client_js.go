@@ -13,7 +13,43 @@ import (
 // Session multiplexes streams on one browser WebTransport connection.
 type Session struct {
 	transport js.Value
+	done      chan struct{}
 }
+
+// ErrNoDetails is FetchDetails's error when the relay holds none for the
+// endpoint: it is not registered there, or has published nothing.
+var ErrNoDetails = errors.New("browser: the relay holds no details for this endpoint")
+
+// FetchDetails reads the details the endpoint routeID last published at the
+// relay whose admission origin is admissionURL. They are as the endpoint
+// sent them: verify them before trusting them.
+func FetchDetails(ctx context.Context, admissionURL, routeID string) ([]byte, error) {
+	fetch := js.Global().Get("webDerpDetails")
+	if fetch.Type() != js.TypeFunction {
+		return nil, errors.New("browser: call install() from web/client.mjs before starting Wasm")
+	}
+	controller := js.Global().Get("AbortController").New()
+	opts := js.Global().Get("Object").New()
+	opts.Set("signal", controller.Get("signal"))
+	select {
+	case r := <-observe(fetch.Invoke(admissionURL, routeID, opts)):
+		if r.err != nil {
+			return nil, r.err
+		}
+		if r.value.IsNull() {
+			return nil, ErrNoDetails
+		}
+		b := make([]byte, r.value.Length())
+		js.CopyBytesToGo(b, r.value)
+		return b, nil
+	case <-ctx.Done():
+		controller.Call("abort")
+		return nil, ctx.Err()
+	}
+}
+
+// Done is closed when the session ends, closed by either side or lost.
+func (s *Session) Done() <-chan struct{} { return s.done }
 
 // Dial waits for the backend handshake. A nil certificateHash selects browser
 // PKI. A non-nil hash pins the SHA-256 digest of the DER-encoded backend leaf.
@@ -55,7 +91,10 @@ func dial(ctx context.Context, url string, certificateHash *[32]byte, admissionU
 		if r.err != nil {
 			return nil, r.err
 		}
-		return &Session{transport: r.value}, nil
+		s := &Session{transport: r.value, done: make(chan struct{})}
+		closed := observe(r.value.Get("closed"))
+		go func() { <-closed; close(s.done) }()
+		return s, nil
 	case <-ctx.Done():
 		controller.Call("abort")
 		// If ready won the race inside JavaScript, the caller still owns a

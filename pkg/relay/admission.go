@@ -229,6 +229,10 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	w.Header().Set("Access-Control-Allow-Origin", origin)
+	if id, ok := strings.CutPrefix(req.URL.Path, "/v1/details/"); ok {
+		r.serveDetails(w, req, id)
+		return
+	}
 	id := strings.TrimPrefix(req.URL.Path, "/v1/routes/")
 	if id == req.URL.Path || !isEndpointLabel(id) {
 		w.WriteHeader(http.StatusNotFound)
@@ -313,4 +317,49 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if status == http.StatusCreated {
 		_, _ = w.Write(labelBuf[:])
 	}
+}
+
+// serveDetails answers GET /v1/details/<route ID> with the details the
+// route's endpoint last published: opaque bytes the endpoint signed, which
+// a browser checks itself. The rate limit is admission's.
+func (r *router) serveDetails(w http.ResponseWriter, req *http.Request, id string) {
+	if !isEndpointLabel(id) {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	if req.Method == http.MethodOptions {
+		w.Header().Set("Access-Control-Allow-Methods", "GET")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if req.Method != http.MethodGet {
+		w.Header().Set("Allow", "GET, OPTIONS")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	addr, err := netip.ParseAddrPort(req.RemoteAddr)
+	if err != nil {
+		w.WriteHeader(http.StatusForbidden)
+		return
+	}
+	r.mu.Lock()
+	allowed := r.issuer.allowAttempt(addr.Addr().Unmap(), time.Now())
+	target := r.endpoints[id]
+	r.mu.Unlock()
+	if !allowed {
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusTooManyRequests)
+		return
+	}
+	var details *[]byte
+	if target != nil {
+		details = target.details.Load()
+	}
+	if details == nil {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(*details)
 }

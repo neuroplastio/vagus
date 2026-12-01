@@ -62,7 +62,27 @@ export async function dial(url, { certificateHash, signal, admissionURL, getChal
   }
 }
 
+// The details an endpoint last published at the relay whose admission
+// origin is admissionURL: opaque bytes the endpoint signed, or null when the
+// relay holds none for it. The caller verifies them before trusting them.
+export async function details(admissionURL, id, { signal } = {}) {
+  const api = new URL(admissionURL);
+  if (api.protocol !== "https:" || api.username || api.password || !/^[a-z2-7]{52}$/.test(id)) {
+    throw new TypeError("expected an HTTPS admission URL and an endpoint ID");
+  }
+  const response = await fetch(new URL("/v1/details/" + id, api), {
+    method: "GET", mode: "cors", credentials: "omit", cache: "no-store",
+    redirect: "error", referrerPolicy: "no-referrer", signal,
+  });
+  if (response.status === 404) return null;
+  if (response.status !== 200) throw new Error("details lookup failed (HTTP " + response.status + ")");
+  const body = new Uint8Array(await response.arrayBuffer());
+  if (body.length === 0 || body.length > 4096) throw new Error("invalid details response");
+  return body;
+}
+
 // Call once before running a Go or TinyGo Wasm module that imports pkg/browser.
 export function install(options = {}) {
   globalThis.webDerpDial = (url, opts) => dial(url, { ...options, ...opts });
+  globalThis.webDerpDetails = (admissionURL, id, opts) => details(admissionURL, id, opts);
 }
