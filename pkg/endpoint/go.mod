@@ -1,6 +1,6 @@
 module neuroplast.io/web-derp/pkg/endpoint
 
-go 1.27.4
+go 1.26.0
 
 require (
 	github.com/quic-go/quic-go v0.59.0
