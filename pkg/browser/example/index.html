@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>WebTransport echo</title>
+<h1>WebTransport echo</h1>
+<form id="echo">
+  <label>Backend URL <input id="url" type="url" placeholder="https://route.relay.example/echo" required></label>
+  <label>Admission HTTPS URL (optional) <input id="admission" type="url"></label>
+  <label>Certificate SHA-256 (optional) <input id="pin" pattern="[0-9a-fA-F]{64}"></label>
+  <button id="send" disabled>Test echo</button>
+</form>
+<p id="result" role="status"></p>
+<script src="./wasm_exec.js"></script>
+<script type="module">
+  import { install } from "./client.mjs";
+  install();
+  const go = new Go();
+  const { instance } = await WebAssembly.instantiateStreaming(fetch("./app.wasm"), go.importObject);
+  await go.run(instance);
+</script>
+</html>

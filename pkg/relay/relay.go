@@ -1,0 +1,505 @@
+// Package relay routes client QUIC datagrams to authenticated outbound connectors.
+package relay
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"neuroplast.io/web-derp/pkg/endpoint/protocol"
+)
+
+const (
+	maxEndpoints        = 1024
+	maxPending          = 128
+	maxPendingPerSource = 4
+	pooledPacketCap     = 1600
+)
+
+var packetBufPool = sync.Pool{
+	New: func() any {
+		b := make([]byte, pooledPacketCap)
+		return &b
+	},
+}
+
+var openingPool = sync.Pool{
+	New: func() any {
+		return new(opening)
+	},
+}
+
+type packet struct {
+	id     uint32
+	data   []byte
+	pooled *[]byte
+}
+
+func (p packet) release() {
+	if p.pooled != nil {
+		packetBufPool.Put(p.pooled)
+	}
+}
+
+type connector struct {
+	outbound chan packet
+}
+
+type route struct {
+	firstDCID, retryCID, serverCID cid
+	addr                           netip.AddrPort
+	id                             uint32
+	endpoint                       *connector
+	seen                           atomic.Int64
+}
+
+type opening struct {
+	dcid cid
+	flight
+	since time.Time
+}
+
+func (o *opening) release() {
+	o.dcid = cid{}
+	o.since = time.Time{}
+	o.reset()
+	openingPool.Put(o)
+}
+
+type router struct {
+	issuer          *issuer
+	mu              sync.RWMutex
+	endpoints       map[string]*connector
+	byPeer          map[netip.AddrPort]*route
+	byID            map[uint32]*route
+	pending         map[netip.AddrPort]*opening
+	pendingBySource map[netip.Prefix]int
+	next            uint32
+	udp             *net.UDPConn
+	suffix          string
+}
+
+func sourceBucket(ip netip.Addr) netip.Prefix {
+	bits := 32
+	if ip.Is6() {
+		bits = 64
+	}
+	return netip.PrefixFrom(ip, bits).Masked()
+}
+
+func (r *router) deletePending(addr netip.AddrPort) {
+	op, ok := r.pending[addr]
+	if !ok {
+		return
+	}
+	delete(r.pending, addr)
+	op.release()
+	bucket := sourceBucket(addr.Addr().Unmap())
+	r.pendingBySource[bucket]--
+	if r.pendingBySource[bucket] <= 0 {
+		delete(r.pendingBySource, bucket)
+	}
+}
+
+// Serve routes public QUIC v1 and v2 datagrams to authenticated endpoints under domain.
+// The caller owns both UDP sockets and supplies the held link's TLS certificate.
+func Serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketConn, domain string, certificate tls.Certificate) error {
+	return serve(ctx, public, controlSocket, domain, certificate, nil, nil)
+}
+
+func serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketConn, domain string, certificate tls.Certificate, https net.Listener, admission *issuer) error {
+	suffix := strings.ToLower(strings.TrimSuffix(domain, "."))
+	if suffix == "" || strings.ContainsAny(suffix, ":/* ") {
+		return fmt.Errorf("invalid routing domain %q", domain)
+	}
+	ln, err := quic.Listen(controlSocket, &tls.Config{Certificates: []tls.Certificate{certificate}, NextProtos: []string{protocol.ALPN}, MinVersion: tls.VersionTLS13}, protocol.Config())
+	if err != nil {
+		return err
+	}
+	r := &router{issuer: admission, endpoints: make(map[string]*connector), byPeer: make(map[netip.AddrPort]*route), byID: make(map[uint32]*route), pending: make(map[netip.AddrPort]*opening), pendingBySource: make(map[netip.Prefix]int), udp: public, suffix: "." + suffix}
+	ctx, cancel := context.WithCancelCause(ctx)
+	var wg sync.WaitGroup
+	defer func() {
+		cancel(nil)
+		_ = ln.Close()
+		wg.Wait()
+	}()
+	if admission != nil {
+		server := &http.Server{Handler: r, TLSConfig: &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS13}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
+		done := make(chan struct{})
+		go func() { defer close(done); cancel(server.ServeTLS(https, "", "")) }()
+		defer func() { _ = server.Close(); <-done }()
+	}
+	stopped := make(chan struct{})
+	stop := context.AfterFunc(ctx, func() { _ = public.SetReadDeadline(time.Now()); close(stopped) })
+	defer func() {
+		if !stop() {
+			<-stopped
+			_ = public.SetReadDeadline(time.Time{})
+		}
+	}()
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		r.expireRoutes(ctx)
+	}()
+	go func() {
+		defer wg.Done()
+		for {
+			c, err := ln.Accept(ctx)
+			if err != nil {
+				return
+			}
+			wg.Add(1)
+			go func(conn *quic.Conn) {
+				defer wg.Done()
+				r.hold(ctx, conn)
+			}(c)
+		}
+	}()
+
+	var b [65535]byte
+	for {
+		n, addr, err := public.ReadFromUDPAddrPort(b[:])
+		if err != nil {
+			if cause := context.Cause(ctx); cause != nil {
+				return cause
+			}
+			return err
+		}
+		if n == 0 {
+			continue
+		}
+		r.forward(addr, b[:n])
+	}
+}
+
+func (r *router) hold(ctx context.Context, c *quic.Conn) {
+	var sendWG sync.WaitGroup
+	defer func() {
+		_ = c.CloseWithError(0, "")
+		sendWG.Wait()
+	}()
+	stop := context.AfterFunc(ctx, func() { _ = c.CloseWithError(0, "relay stopped") })
+	defer stop()
+	auth, cancel := context.WithTimeout(ctx, 10*time.Second)
+	l, id, err := protocol.Admit(auth, c)
+	cancel()
+	if err != nil {
+		slog.Debug("admission failed", "error", err)
+		return
+	}
+	r.mu.Lock()
+	if r.endpoints[id] != nil || len(r.endpoints) >= maxEndpoints {
+		r.mu.Unlock()
+		return
+	}
+	attached := &connector{outbound: make(chan packet, 128)}
+	r.endpoints[id] = attached
+	r.mu.Unlock()
+	defer func() {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		delete(r.endpoints, id)
+		if r.issuer != nil {
+			for label, t := range r.issuer.tickets {
+				if t.endpoint == attached {
+					r.issuer.remove(label, t)
+				}
+			}
+		}
+		for key, route := range r.byID {
+			if route.endpoint == attached {
+				delete(r.byID, key)
+				delete(r.byPeer, route.addr)
+			}
+		}
+	}()
+	if l.Confirm() != nil {
+		return
+	}
+	// A stalled endpoint must not block the public socket for every other route.
+	sendWG.Add(1)
+	go func() {
+		defer sendWG.Done()
+		for {
+			select {
+			case <-c.Context().Done():
+				return
+			case p := <-attached.outbound:
+				err := l.Send(p.id, p.data)
+				p.release()
+				if err != nil {
+					var oversize *quic.DatagramTooLargeError
+					if !errors.As(err, &oversize) {
+						_ = c.CloseWithError(1, "packet send failed")
+						return
+					}
+				}
+			}
+		}
+	}()
+	recvBuf := make([]byte, 65535)
+	for {
+		id, b, err := l.ReceiveInto(c.Context(), recvBuf)
+		if err != nil {
+			return
+		}
+		r.mu.RLock()
+		peer := r.byID[id]
+		if peer == nil || peer.endpoint != attached {
+			r.mu.RUnlock()
+			continue
+		}
+		peer.seen.Store(time.Now().UnixNano())
+		addr := peer.addr
+		var needCIDUpdate, retry bool
+		var scid cid
+		if r.issuer != nil && len(b) > 0 && b[0]&0x80 != 0 {
+			var ok bool
+			_, scid, ok = longHeaderIDs(b)
+			if ok && scid.len > 0 {
+				retry = isRetryPacket(b)
+				if retry {
+					needCIDUpdate = peer.retryCID != scid
+				} else {
+					needCIDUpdate = peer.serverCID != scid
+				}
+			}
+		}
+		r.mu.RUnlock()
+		if needCIDUpdate {
+			r.mu.Lock()
+			if cur := r.byID[id]; cur == peer {
+				if retry {
+					cur.retryCID = scid
+				} else {
+					cur.serverCID = scid
+				}
+			}
+			r.mu.Unlock()
+		}
+		if _, err := r.udp.WriteToUDPAddrPort(b, addr); err != nil {
+			slog.Debug("drop return datagram", "error", err)
+		}
+	}
+}
+
+func (r *router) selectRoute(addr netip.AddrPort, b []byte) (*route, [][]byte) {
+	format := clientInitialFormat(b)
+	var dcid cid
+	if format != nil {
+		var ok bool
+		dcid, _, ok = longHeaderIDs(b)
+		if !ok || dcid.len < 8 {
+			return nil, nil
+		}
+	}
+	r.mu.RLock()
+	if p := r.byPeer[addr]; p != nil && (r.issuer == nil || format == nil || dcid == p.firstDCID || (p.retryCID.len > 0 && dcid == p.retryCID) || (p.serverCID.len > 0 && dcid == p.serverCID)) {
+		p.seen.Store(time.Now().UnixNano())
+		r.mu.RUnlock()
+		return p, nil
+	}
+	ip := addr.Addr().Unmap()
+	if format == nil || (r.issuer != nil && r.issuer.waiting[ip] == 0) {
+		r.mu.RUnlock()
+		return nil, nil
+	}
+	r.mu.RUnlock()
+
+	// Decrypt the QUIC Initial outside the router lock so crypto work never
+	// stalls active packet forwarding or admission handlers.
+	sc := initialScratchPool.Get().(*initialScratch)
+	defer initialScratchPool.Put(sc)
+	plain, err := format.payloadInto(b, sc.plain[:0])
+	if err != nil {
+		r.mu.Lock()
+		r.deletePending(addr)
+		r.mu.Unlock()
+		return nil, nil
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	previous := r.byPeer[addr]
+	if p := previous; p != nil && (r.issuer == nil || dcid == p.firstDCID || (p.retryCID.len > 0 && dcid == p.retryCID) || (p.serverCID.len > 0 && dcid == p.serverCID)) {
+		p.seen.Store(time.Now().UnixNano())
+		return p, nil
+	}
+	if r.issuer != nil && r.issuer.waiting[ip] == 0 {
+		return nil, nil
+	}
+
+	op := r.pending[addr]
+	isNew := op == nil || op.format != format || op.dcid != dcid
+	var host string
+	var h3 bool
+	var buffered [][]byte
+	if isNew {
+		var complete bool
+		host, h3, complete, err = parseSingleInitial(plain)
+		if err != nil {
+			r.deletePending(addr)
+			return nil, nil
+		}
+		if complete {
+			r.deletePending(addr)
+		} else if op == nil {
+			active := openingPool.Get().(*opening)
+			active.dcid = dcid
+			active.format = format
+			active.since = time.Now()
+			host, err = active.addDecrypted(b, plain)
+			if err != nil {
+				active.release()
+				return nil, nil
+			}
+			if host == "" {
+				bucket := sourceBucket(ip)
+				if len(r.pending) >= maxPending || r.pendingBySource[bucket] >= maxPendingPerSource {
+					active.release()
+					return nil, nil
+				}
+				r.pending[addr] = active
+				r.pendingBySource[bucket]++
+				return nil, nil
+			}
+			h3 = active.h3
+			buffered = active.packets
+			active.packets = nil
+			active.release()
+		} else {
+			op.reset()
+			op.dcid = dcid
+			op.format = format
+			host, err = op.addDecrypted(b, plain)
+			if err != nil {
+				r.deletePending(addr)
+				return nil, nil
+			}
+			if host == "" {
+				return nil, nil
+			}
+			h3 = op.h3
+			buffered = op.packets
+			op.packets = nil
+			r.deletePending(addr)
+		}
+	} else {
+		host, err = op.addDecrypted(b, plain)
+		if err != nil {
+			r.deletePending(addr)
+			return nil, nil
+		}
+		if host == "" {
+			return nil, nil
+		}
+		h3 = op.h3
+		buffered = op.packets
+		op.packets = nil
+		r.deletePending(addr)
+	}
+
+	id, ok := strings.CutSuffix(strings.ToLower(host), r.suffix)
+	if !ok || (previous == nil && len(r.byID) >= protocol.MaxRoutes) {
+		return nil, nil
+	}
+	l := r.endpoints[id]
+	if r.issuer != nil {
+		label, stable, found := strings.Cut(id, ".")
+		if !h3 || !found || r.endpoints[stable] == nil || r.issuer.tickets[label].endpoint != r.endpoints[stable] {
+			return nil, nil
+		}
+		l = r.issuer.consume(label, ip, time.Now())
+	}
+	if l == nil {
+		return nil, nil
+	}
+	for {
+		r.next++
+		if r.next != 0 && r.byID[r.next] == nil {
+			break
+		}
+	}
+	if previous != nil {
+		delete(r.byID, previous.id)
+	}
+	p := &route{firstDCID: dcid, addr: addr, id: r.next, endpoint: l}
+	p.seen.Store(time.Now().UnixNano())
+	r.byPeer[addr] = p
+	r.byID[p.id] = p
+
+	return p, buffered
+}
+
+func (r *router) forward(addr netip.AddrPort, b []byte) {
+	peer, buffered := r.selectRoute(addr, b)
+	if peer == nil {
+		return
+	}
+	if len(buffered) == 0 {
+		enqueue(peer, b)
+		return
+	}
+	for _, pkt := range buffered {
+		enqueue(peer, pkt)
+	}
+}
+
+func enqueue(peer *route, data []byte) {
+	var pkt packet
+	if len(data) <= pooledPacketCap {
+		bp := packetBufPool.Get().(*[]byte)
+		buf := (*bp)[:len(data)]
+		copy(buf, data)
+		pkt = packet{id: peer.id, data: buf, pooled: bp}
+	} else {
+		pkt = packet{id: peer.id, data: bytes.Clone(data)}
+	}
+	select {
+	case peer.endpoint.outbound <- pkt:
+	default: // Drop on a full UDP queue. The inner QUIC connection handles loss.
+		pkt.release()
+	}
+}
+
+func (r *router) expireRoutes(ctx context.Context) {
+	ticker := time.NewTicker(250 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-ticker.C:
+			r.mu.Lock()
+			if r.issuer != nil {
+				r.issuer.expire(now)
+			}
+			for addr, p := range r.pending {
+				if now.Sub(p.since) > 3*time.Second {
+					r.deletePending(addr)
+				}
+			}
+			nowNano := now.UnixNano()
+			for id, p := range r.byID {
+				if nowNano-p.seen.Load() > int64(protocol.RouteLifetime) {
+					delete(r.byID, id)
+					delete(r.byPeer, p.addr)
+				}
+			}
+			r.mu.Unlock()
+		}
+	}
+}

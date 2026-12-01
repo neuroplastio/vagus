@@ -1,0 +1,54 @@
+x-runtime: &runtime
+  image: ${WEB_DERP_IMAGE:-web-derp:local}
+  build: .
+  restart: unless-stopped
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  relay:
+    <<: *runtime
+    command:
+      - relay
+      - -public=:19452
+      - -control=:19451
+      - -domain=${RELAY_DOMAIN:-relay.example.com}
+      - -cert=/keys/control.pem
+      - -key=/keys/control.key
+      # Setting ADMISSION_ORIGINS requires tickets for every route.
+      - -allow-origins=${ADMISSION_ORIGINS:-}
+      - -admission=${ADMISSION_ORIGINS:+:19453}
+      - -admission-rate=${ADMISSION_RATE:-0}
+    ports:
+      - "${PUBLIC_PORT:-443}:19452/udp"
+      - "${CONTROL_PORT:-19451}:19451/udp"
+      # With admission enabled, uncomment to publish the HTTPS listener.
+      # - "${ADMISSION_PORT:-443}:19453/tcp"
+    volumes:
+      - type: bind
+        source: ${CONTROL_CERT:-./keys/control.pem}
+        target: /keys/control.pem
+        read_only: true
+        bind: {create_host_path: false}
+      - type: bind
+        source: ${CONTROL_KEY:-./keys/control.key}
+        target: /keys/control.key
+        read_only: true
+        bind: {create_host_path: false}
+
+  # Enable this service on the backend host if the app uses the CLI connector.
+  connector:
+    <<: *runtime
+    profiles: [connector]
+    command:
+      - connect
+      - -relay=${CONTROL_ADDRESS:-control.relay.example.com:19451}
+      - -backend=${BACKEND_ADDRESS:-app:4443}
+      - -identity=/keys/endpoint.pem
+    volumes:
+      - type: bind
+        source: ${ENDPOINT_KEY:-./keys/endpoint.pem}
+        target: /keys/endpoint.pem
+        read_only: true
+        bind: {create_host_path: false}

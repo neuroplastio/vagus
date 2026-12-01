@@ -1,58 +1,67 @@
 # web-derp
 
-Expose a QUIC service through a public relay while keeping its TLS key at the service. An endpoint beside the service opens the outbound relay connection. Clients use the service's key-derived hostname and authenticate its usual certificate. WebTransport, HTTP/3 and other QUIC v1 applications can use the same relay.
+Expose a QUIC service through a public relay while keeping application TLS at the backend. Embed the outbound connector in a Go service with [`pkg/endpoint`](docs/go-integration.md), or run the same connector as `web-derp connect` beside an existing UDP listener. Browser apps can import the [TinyGo client or JavaScript module](docs/browser.md). HTTP/3, WebTransport and other QUIC v1 and v2 applications can share the relay.
 
-```text
-QUIC client  ── UDP ──►  web-derp relay  ◄── outbound QUIC ──  web-derp connect  ── UDP ──►  application
-                          reads Initial SNI                    one socket per client       terminates TLS
+```mermaid
+flowchart LR
+    client["QUIC client"]
+    relay["web-derp relay<br/>reads Initial SNI<br/>terminates control TLS"]
+    connector["web-derp connect<br/>1 local UDP socket per client"]
+    backend["Backend QUIC service<br/>terminates application TLS"]
+
+    client -- "UDP (QUIC v1 or v2)" --> relay
+    connector -- "Outbound QUIC (web-derp/1)<br/>control TLS" --> relay
+    relay -. "Untouched client UDP datagrams" .-> connector
+    connector -- "Local UDP" --> backend
 ```
 
-This repository implements a QUIC forwarder. Tailscale DERP clients speak a different wire protocol. The binary and Go module have no plx or Tailscale dependency.
+> **Note:** `web-derp` is a standalone QUIC UDP forwarder with no external mesh dependencies. Despite the name, it does not speak the Tailscale DERP wire protocol.
+
+## Where TLS terminates
+
+Two independent TLS 1.3 connections keep the relay out of your application's trust boundary:
+
+- **Application TLS (client ↔ backend)** terminates at your backend service. The relay decrypts only the QUIC Initial packet protection—using the version-specific public salt and Destination Connection ID—to inspect the cleartext `ClientHello` SNI, then forwards the original UDP datagrams untouched.
+- **Control TLS (connector ↔ relay)** terminates at `web-derp relay` on its `-control` UDP port (`ALPN: web-derp/1`). `web-derp connect` verifies the relay's certificate against system trust roots or `-ca`, then proves possession of its Ed25519 identity key.
+
+The relay sees SNI hostnames, IP addresses and ports, packet sizes, and timing. It never holds your backend TLS private key and cannot decrypt application traffic.
+
+## Packages
+
+| Path | Module / runtime | Purpose |
+| --- | --- | --- |
+| [`pkg/endpoint`](docs/go-integration.md) | `neuroplast.io/web-derp/pkg/endpoint` (standalone Go module) | Outbound connector (`Dial`, `Endpoint.ForwardUDP`, `RouteID`) for embedding in a backend service |
+| [`pkg/relay`](docs/go-integration.md#pkgrelay) | `neuroplast.io/web-derp` (root Go module) | Public QUIC v1/v2 SNI relay (`Serve`) |
+| [`pkg/browser`](docs/browser.md) | `neuroplast.io/web-derp/pkg/browser` (standalone Go/TinyGo Wasm module) | Browser WebTransport client (`Dial`, `Session`, `Stream`) with zero Go dependencies |
+| [`pkg/browser/web`](docs/browser.md#using-the-javascript-and-typescript-bridge-directly) | ESM JavaScript + TypeScript (`client.mjs`, `client.d.mts`) | Native `WebTransport` bridge (`dial`, `install`) for JS/TS apps and Go/TinyGo Wasm |
+| [`cmd/web-derp`](docs/operations.md#cli-reference) | CLI binary (`relay`, `connect`, `keygen`, `bootstrap`) | Standalone relay server, connector sidecar, and credential utilities |
 
 ## Try it locally
 
-With Go 1.26 or newer, run the integration test. It starts the relay, an outbound endpoint and a separate QUIC echo service. Two clients connect through the public socket and verify the backend's certificate. The test exercises stream and datagram forwarding on ephemeral loopback ports.
+The checkout pins Go 1.27.4, TinyGo 0.44.0, Node 22.23.3, and golangci-lint 2.15.0 in `mise.toml`. From the repository root:
 
 ```sh
-go test -race -v ./...
-go build -o web-derp ./cmd/web-derp
+mise install
+mise exec -- make check build
 ```
 
-To attach your own existing QUIC service on UDP port 4443, create an endpoint identity and a local development certificate for the **relay control connection**. Run the following in one shell, from the checkout.
+`make check` runs the native race tests, JavaScript bridge tests, lint for all three Go modules, and a TinyGo build of the example page. The loopback integration test forwards real QUIC traffic through a relay to a separate echo server.
 
-```sh
-state=$(mktemp -d)
-id=$(./web-derp keygen -out "$state/endpoint.pem")
-openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 7 \
-  -keyout "$state/control.key" -out "$state/control.pem" \
-  -subj '/CN=localhost' -addext 'subjectAltName=IP:127.0.0.1' \
-  -addext 'basicConstraints=critical,CA:TRUE'
-./web-derp relay -public 127.0.0.1:19452 -control 127.0.0.1:19451 \
-  -domain relay.test -cert "$state/control.pem" -key "$state/control.key" &
-relay_pid=$!
-./web-derp connect -relay 127.0.0.1:19451 -ca "$state/control.pem" \
-  -identity "$state/endpoint.pem" -backend 127.0.0.1:4443 &
-endpoint_pid=$!
-printf 'Service hostname: %s.relay.test:19452\n' "$id"
-```
+To attach your own service, run `./web-derp bootstrap -dir ./local-state` once to create the local relay certificate and endpoint identity (printing the endpoint's route ID). The [local setup guide](docs/local-setup.md) shows how to start both processes and connect a client.
 
-Point the client at UDP `127.0.0.1:19452` with that hostname as its TLS server name. A browser can resolve it locally with Chromium's `--host-resolver-rules="MAP *.relay.test 127.0.0.1"`. Use the application's own URL path and certificate or WebTransport leaf hash. Browser pairing, certificate distribution and authorization belong to the application. The relay control certificate authenticates a separate TLS connection. Use `kill "$endpoint_pid" "$relay_pid"` when finished.
+For a container deployment, see the [Compose example](docker-compose.yaml) and [container setup](docs/operations.md#docker-compose).
 
-## How routing works
+[Browser route admission](docs/admission.md) adds relay-configured origin checks, temporary hostnames, source limits and optional Turnstile verification.
 
-1. The endpoint connects to the control UDP address and verifies the relay's TLS certificate against system trust or the supplied CA. On the first bidirectional stream it sends its Ed25519 public key and preferred framing. A fresh 32-byte challenge and the negotiated framing bind its signature to that connection's TLS exporter. The relay registers the route after verification and releases it on disconnect.
-2. The public DNS label is lowercase, unpadded base32 of SHA-256 of the raw Ed25519 public key. An endpoint uses the same key across restarts. `keygen` prints the label and writes a private PKCS#8 PEM file with mode 0600. It refuses to overwrite an existing identity.
-3. The relay reads the QUIC v1 Initial and collects enough of the TLS ClientHello to select the endpoint by SNI. It forwards the original datagrams and tracks the return route by the client's UDP address and port.
-4. The connector gives each route its own connected UDP socket to the single backend selected by its operator. The backend sees a distinct local peer per client. The relay sees the hostname, IP addresses, packet sizes and timing. The application and client hold the inner TLS keys.
+## Documentation
 
-The held connection uses ALPN `web-derp/1`. Its hello, challenge, proof and admission reply are length-prefixed MessagePack tuples. Stream mode, the default, carries a two-byte record length and four-byte return-route ID before the original UDP payload. Datagram mode (`connect -mode datagram`) puts the return-route ID and payload into one QUIC DATAGRAM. It requires the complete inner packet plus framing to fit. The held connection uses a fixed 1,452-byte UDP payload setting. Stream mode can split a record across packets.
+- [**Local setup**](docs/local-setup.md) — Testing, `web-derp bootstrap`, attaching a local QUIC or WebTransport service, and troubleshooting.
+- [**Operations**](docs/operations.md) — Production deployment, DNS and UDP ports, CLI reference, framing mode selection, supervision, and limits.
+- [**Protocol**](docs/protocol.md) — Ed25519 admission handshake, QUIC Initial SNI routing, wire framing, and protocol limitations.
+- [**Security and threat model**](docs/security.md) — Trust boundaries, cryptographic controls, threat analysis, and operator hardening checklist.
+- [**Browser integration**](docs/browser.md) — TinyGo, JavaScript and TypeScript clients, pinning and the runnable echo page.
+- [**Go integration**](docs/go-integration.md) — Embedding `pkg/relay` and `pkg/endpoint` directly in Go applications.
 
-## Using it from another application
+## License
 
-Run the binary beside an existing QUIC listener, or embed the Go package. `Dial` accepts a relay address, TLS configuration and Ed25519 `crypto.Signer`. After admission, call `Endpoint.ForwardUDP` with a fixed UDP backend. `Serve` accepts separate public and control UDP sockets and the relay's control certificate. The application supplies its own client protocol, credentials and service TLS configuration.
-
-For a remote installation, the control hostname and a wildcard under the routing suffix must resolve to the relay, and both UDP listeners must be reachable. For the current review, the reference setup uses loopback. Tuple-based routing expects a stable client address and visible SNI. Connection migration, clients sharing a source tuple across services, encrypted SNI, and QUIC v2 need additional routing work. A lost held connection exits the connector and releases its routes. A service manager can restart it with the same identity.
-
-## Origin
-
-Extracted from the QUIC forwarding experiment in plx commit `6941910d9`. The admission protocol, TLS configuration and UDP connector here are independent of its machine directory, device gate and tailnet. The original source and this extraction use the Apache License 2.0. See [LICENSE](LICENSE).
+Licensed under the Apache License 2.0. See [LICENSE](LICENSE).

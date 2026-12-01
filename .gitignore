@@ -1,3 +1,5 @@
 /web-derp
 *.pem
 *.key
+/build/browser/
+*.test

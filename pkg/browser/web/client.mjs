@@ -1,0 +1,68 @@
+async function admittedURL(url, admissionURL, getChallenge, signal) {
+  const target = new URL(url);
+  const api = new URL(admissionURL);
+  const id = target.hostname.split(".")[0];
+  if (target.protocol !== "https:" || !/^[a-z2-7]{52}$/.test(id) || api.protocol !== "https:" || api.username || api.password) {
+    throw new TypeError("expected an HTTPS admission URL and a stable HTTPS endpoint URL");
+  }
+  const headers = {};
+  if (getChallenge) {
+    // A canceled Wasm dial must also settle if the widget is awaiting user input.
+    let abort;
+    const canceled = new Promise((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal?.addEventListener("abort", abort, { once: true });
+    });
+    try {
+      const token = await Promise.race([getChallenge(id, signal), canceled]);
+      if (typeof token !== "string" || token.length === 0 || token.length > 2048) {
+        throw new TypeError("getChallenge must resolve to a non-empty challenge token");
+      }
+      headers["Web-Derp-Challenge"] = token;
+    } finally {
+      signal?.removeEventListener("abort", abort);
+    }
+  }
+  const response = await fetch(new URL("/v1/routes/" + id, api), {
+    method: "POST", mode: "cors", credentials: "omit", cache: "no-store",
+    redirect: "error", referrerPolicy: "no-referrer", headers, signal,
+  });
+  if (response.status !== 201) throw new Error("route admission failed (HTTP " + response.status + ")");
+  const label = await response.text();
+  if (!/^[0-9a-f]{32}$/.test(label) || label.length !== 32) throw new Error("invalid admission response");
+  target.hostname = label + "." + target.hostname;
+  return target.href;
+}
+
+// The URL names the backend's public route. The optional pin authenticates
+// the backend leaf certificate, including when a relay forwards the traffic.
+export async function dial(url, { certificateHash, signal, admissionURL, getChallenge } = {}) {
+  signal?.throwIfAborted();
+  const options = {};
+  if (certificateHash !== undefined) {
+    if (!(certificateHash instanceof Uint8Array) || certificateHash.length !== 32) {
+      throw new TypeError("certificateHash must contain 32 SHA-256 digest bytes");
+    }
+    options.serverCertificateHashes = [{ algorithm: "sha-256", value: certificateHash }];
+  }
+  if (getChallenge && !admissionURL) throw new TypeError("getChallenge requires admissionURL");
+  if (admissionURL) url = await admittedURL(url, admissionURL, getChallenge, signal);
+  signal?.throwIfAborted();
+  const session = new WebTransport(url, options);
+  // A handshake failure rejects both ready and closed. Callers await ready here.
+  session.closed.catch(() => {});
+  const close = () => session.close();
+  signal?.addEventListener("abort", close, { once: true });
+  try {
+    await session.ready;
+    signal?.throwIfAborted();
+    return session;
+  } finally {
+    signal?.removeEventListener("abort", close);
+  }
+}
+
+// Call once before running a Go or TinyGo Wasm module that imports pkg/browser.
+export function install(options = {}) {
+  globalThis.webDerpDial = (url, opts) => dial(url, { ...options, ...opts });
+}

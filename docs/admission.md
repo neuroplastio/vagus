@@ -1,0 +1,77 @@
+# Browser route admission
+
+Use protected mode when the relay should issue routes only to pages on an operator-controlled list of origins. It applies to every connector on that relay. With admission disabled, the relay routes by stable endpoint ID. Connectors and their outbound protocol work with either mode.
+
+## Run the relay
+
+In [docker-compose.yaml](../docker-compose.yaml), uncomment the HTTPS port mapping under `relay.ports`. Set `ADMISSION_ORIGINS` to enable ticket-only routing, then start the relay.
+
+```sh
+export RELAY_DOMAIN=relay.example.com
+export ADMISSION_ORIGINS=https://app.example.com,https://admin.example.com
+docker compose up -d --build relay
+```
+
+Set `CONTROL_CERT` and `CONTROL_KEY` as described in the [operations guide](operations.md#docker-compose). The relay presents this certificate on the HTTPS admission listener as well as the connector control listener. For example, use `control.relay.example.com` for both. Browsers must trust the admission HTTPS certificate through normal PKI. Expose TCP 443 to browsers alongside the public UDP port. Forward both directly to the same relay instance and preserve the client source IP. The relay uses the socket peer address and ignores forwarded IP headers. A CDN terminating admission HTTPS or different IPv4/IPv6 paths can break IP binding.
+
+Configure DNS to resolve `<ticket>.<endpoint-id>.<domain>` to the relay. Verify a two-label hostname with your DNS provider. A wildcard DNS record under the endpoint ID works. Application TLS still terminates at the backend, which must accept that SNI and HTTP authority. Use a paired backend certificate hash, or provision the backend with a trusted certificate for `*.<endpoint-id>.<domain>`. Keep the admission HTTPS private key at the relay.
+
+CLI deployments add `-admission=:19453 -allow-origins=https://app.example.com`. Optional `-admission-rate=N` controls attempts per minute per IPv4 address or IPv6 /64. Use exact serialized origins (scheme, hostname and non-default port), with no paths, trailing slash or wildcards. HTTP loopback origins are supported for development. Embedders can pass a TCP listener and `relay.Admission` to `relay.ServeAdmitted`.
+
+## Connect a page
+
+Pass the stable backend URL as before. The client preserves its path, port and query, obtains a fresh ticket for each dial, and opens WebTransport using the issued hostname.
+
+```js
+import { dial } from "./client.mjs";
+
+const session = await dial(backendURL, {
+  admissionURL: "https://control.relay.example.com",
+  certificateHash: pairedBackendHash,
+  signal,
+});
+```
+
+For TinyGo, call `browser.DialAdmitted(ctx, backendURL, pin, admissionURL)`. Alternatively, configure all Go dials at startup with `install({ admissionURL })`. The [echo page](../pkg/browser/example/index.html) accepts an admission URL. If the page uses a Content Security Policy, its `connect-src` must allow both the HTTPS issuer and routed WebTransport destinations.
+
+## How a ticket works
+
+1. The browser sends a CORS POST to `/v1/routes/<endpoint-id>` on the HTTPS listener. The relay compares the browser's Origin to its configured list and requires Fetch Metadata for a programmatic CORS request. A CORS preflight can grant permission to send the POST and never issues a ticket.
+2. For an attached endpoint, the relay returns HTTP 201 and a random 128-bit hex label. The response is non-cacheable. Each ticket is bound to the exact source IP and the current connector attachment. It expires in 30 seconds or when that connector disconnects.
+3. On UDP, an unknown source IP without an outstanding ticket is dropped before Initial decryption. For a new route, the relay checks that the ClientHello offers HTTP/3 and that the SNI matches the ticket and endpoint. The first accepted opening consumes the ticket under lock. A stable hostname alone cannot open a protected route.
+4. The resulting route carries encrypted traffic for the admitted UDP tuple. Idle routes expire after two minutes. The ticket timeout only limits opening the route. An active session can continue beyond it.
+
+The relay allows eight outstanding tickets per IP, 4,096 outstanding tickets and 4,096 rate-limit buckets in total. The default issuance rate is 30 attempts per minute per source bucket. A 429 indicates temporary capacity or rate pressure. Users sharing a NAT share its IPv4 allowance. Mobile address changes require a fresh dial. Fetch Metadata and the HTTP/3 offer filter ordinary clients but can be supplied by native software. A valid admission authorizes a UDP route to one backend. The backend remains responsible for checking the WebTransport Origin and authenticating application users. [Fetch Metadata](https://www.w3.org/TR/fetch-metadata/)
+
+## Optional Turnstile verification
+
+Operators wanting a stronger barrier to automated clients can provision a Cloudflare Turnstile widget for the allowed page hostnames. Mount the widget secret read-only and add `-turnstile-secret-file=/run/secrets/turnstile` to the relay command. Keep the public site key in the page. A configured verifier must succeed on every issuance. Cloudflare receives the challenge token and client IP. The default setup makes no verification requests.
+
+Render or execute a widget in the page for each dial. Use `action: "web_derp_route"` and set `cData` to the requested endpoint ID. Return its fresh token from the browser client's `getChallenge(endpointID, signal)` callback. For example, if the page provides an element named `challenge`, has loaded Turnstile in explicit-render mode, and opens one session at a time:
+
+```js
+async function getChallenge(endpointID, signal) {
+  signal?.throwIfAborted();
+  let widget;
+  let abort;
+  try {
+    return await new Promise((resolve, reject) => {
+      abort = () => reject(signal.reason);
+      signal?.addEventListener("abort", abort, { once: true });
+      widget = turnstile.render("#challenge", {
+        sitekey: PUBLIC_SITE_KEY,
+        action: "web_derp_route",
+        cData: endpointID,
+        callback: resolve,
+        "error-callback": () => reject(new Error("Challenge failed")),
+        "expired-callback": () => reject(new Error("Challenge expired")),
+      });
+    });
+  } finally {
+    signal?.removeEventListener("abort", abort);
+    if (widget !== undefined) turnstile.remove(widget);
+  }
+}
+```
+
+Pass `{ admissionURL, getChallenge }` to `install` for TinyGo or include both options in a JavaScript `dial`. The relay calls Siteverify with a four-second timeout and checks success, page hostname, action and endpoint ID. Timeouts and invalid responses deny admission. There is a 32-call concurrency limit. This raises the cost of non-web use; someone operating an allowed browser may still obtain a route. [Cloudflare server-side verification](https://developers.cloudflare.com/turnstile/get-started/server-side-validation/)

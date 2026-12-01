@@ -1,0 +1,60 @@
+name: Publish relay
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-web-derp
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      ENGRAM_SIGNERS: release@neuroplast.io namespaces="engram" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDCsEZcn1tiubvKQzEVs5pJ4QVXoFmSDtO+k6SdetUdf
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: |
+            go.sum
+            pkg/endpoint/go.sum
+      - name: Test release sources
+        run: |
+          go test -race ./...
+          go -C pkg/endpoint test -race ./...
+          node --test pkg/browser/web/client.test.mjs
+      - name: Package Linux relay
+        run: |
+          mkdir -p dist
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/web-derp ./cmd/web-derp
+          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git show -s --format=%ct HEAD)" -C dist -czf web-derp_linux_amd64.tar.gz web-derp
+      - name: Install release publisher
+        run: |
+          curl -fsS https://pkg.neuroplast.io/engram/install.sh -o "$RUNNER_TEMP/engram-install.sh"
+          sh "$RUNNER_TEMP/engram-install.sh" engram "$RUNNER_TEMP/bin"
+      - uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Publish signed relay build
+        run: |
+          "$RUNNER_TEMP/bin/engram" publish --bucket "${{ vars.BUCKET }}" --kms "${{ vars.KMS_KEY }}" \
+            --cloudfront "${{ vars.DISTRIBUTION_ID }}" --project web-derp --channel dev --retention 720h \
+            --commit "$GITHUB_SHA" --version "${GITHUB_SHA:0:12}" --time "$(git show -s --format=%cI HEAD)" \
+            web-derp/linux/amd64=web-derp_linux_amd64.tar.gz
+      - name: Verify published binary
+        env:
+          ENGRAM_TOKEN: ${{ secrets.ENGRAM_TOKEN }}
+        run: |
+          export ENGRAM_PROJECT=web-derp ENGRAM_CHANNEL=dev ENGRAM_COMMIT="$GITHUB_SHA"
+          sh "$RUNNER_TEMP/engram-install.sh" web-derp "$RUNNER_TEMP/download"
+          cmp dist/web-derp "$RUNNER_TEMP/download/web-derp"
