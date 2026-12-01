@@ -33,9 +33,11 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: web-derp relay | connect | keygen | bootstrap (use -h after a command)")
+		return errors.New("usage: web-derp relay | connect | keygen | bootstrap | handoff (use -h after a command)")
 	}
 	switch args[0] {
+	case "handoff":
+		return nativeHandoff(ctx, args[1:])
 	case "bootstrap":
 		return bootstrap(ctx, args[1:])
 	case "keygen":

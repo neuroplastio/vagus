@@ -65,3 +65,6 @@ For a container deployment, see the [Compose example](docker-compose.yaml) and [
 ## License
 
 Licensed under the Apache License 2.0. See [LICENSE](LICENSE).
+
+Native peers can use the optional HTTPS handoff to exchange a tailcat route
+before dialing each other. [Native handoff spike](docs/native-handoff.md)
