@@ -78,6 +78,11 @@ doesn't know, so one with WebTransport but without `serverCertificateHashes`
 (Firefox 114 to 124, ESR 115 among them) would dial with Web PKI and no
 error. Before a pinned dial, `dial` checks once per page that the browser
 reads the option, and refuses with `no-hash-pinning` if it doesn't.
+The check opens nothing in a browser that reads the option. In one that
+doesn't, it starts a session to `hash-pinning-probe.invalid` and closes it
+at once, so under a strict `connect-src` that browser also logs a CSP
+violation for that host. If you collect CSP reports, expect it from old
+browsers, and don't allow the host: the refusal is correct either way.
 
 **Browsers.**
 
