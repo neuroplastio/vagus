@@ -19,13 +19,20 @@ type msgSigned struct {
 }
 
 type msgStatement struct {
-	Key    []byte    `msg:"key,limit=32"`
-	Leaves []msgLeaf `msg:"leaves,limit=4"`
-	Data   []byte    `msg:"data,limit=2048"`
+	Key    []byte        `msg:"key,limit=32"`
+	Leaves []msgLeaf     `msg:"leaves,limit=4"`
+	Noise  []msgNoiseKey `msg:"noise,limit=4"`
+	Data   []byte        `msg:"data,limit=2048"`
 }
 
 type msgLeaf struct {
 	SHA256    []byte    `msg:"sha256,limit=32"`
+	NotBefore time.Time `msg:"not_before"`
+	NotAfter  time.Time `msg:"not_after"`
+}
+
+type msgNoiseKey struct {
+	Key       []byte    `msg:"key,limit=32"`
 	NotBefore time.Time `msg:"not_before"`
 	NotAfter  time.Time `msg:"not_after"`
 }

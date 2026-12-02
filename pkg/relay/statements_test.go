@@ -74,7 +74,7 @@ func TestStatementsAndHeldRoutes(t *testing.T) {
 	}
 	leaf := pin.Leaf{NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour)}
 	for _, d := range []string{"first", "second"} {
-		st, err := pin.Sign(key, []pin.Leaf{leaf}, []byte(d))
+		st, err := pin.Sign(key, pin.Statement{Leaves: []pin.Leaf{leaf}, Data: []byte(d)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -86,7 +86,7 @@ func TestStatementsAndHeldRoutes(t *testing.T) {
 		}
 	}
 	_, other, _ := ed25519.GenerateKey(rand.Reader)
-	foreign, err := pin.Sign(other, []pin.Leaf{leaf}, nil)
+	foreign, err := pin.Sign(other, pin.Statement{Leaves: []pin.Leaf{leaf}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,14 +168,14 @@ func TestRelayRefusesForeignStatement(t *testing.T) {
 		name      string
 		statement []byte
 	}{
-		{"another key's", must(pin.Sign(other, []pin.Leaf{leaf}, nil))},
+		{"another key's", must(pin.Sign(other, pin.Statement{Leaves: []pin.Leaf{leaf}}))},
 		{"not a statement", []byte("not a statement")},
 	} {
 		if err := l.Publish(ctx, tc.statement); !errors.Is(err, protocol.ErrStatementRefused) {
 			t.Fatalf("%s: %v", tc.name, err)
 		}
 	}
-	if err := l.Publish(ctx, must(pin.Sign(key, []pin.Leaf{leaf}, nil))); err != nil {
+	if err := l.Publish(ctx, must(pin.Sign(key, pin.Statement{Leaves: []pin.Leaf{leaf}}))); err != nil {
 		t.Fatalf("its own, after refusals: %v", err)
 	}
 }

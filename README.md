@@ -120,6 +120,7 @@ For an established client route, the relay forwards a packet in about 220 ns on 
 | [`pkg/browser`](docs/browser.md) | Browser client for TinyGo and Go Wasm (module `neuroplast.io/vagus/pkg/browser`) |
 | [`pkg/browser/web`](docs/browser.md#javascript-and-typescript) | Browser client ES module (`client.mjs`) and TypeScript declarations (`client.d.mts`) |
 | [`pkg/pin`](docs/go-integration.md#pinning-the-service-certificate) | Statement verification (`pkg/pin`) and leaf certificate rotation and Go client verification (`pkg/pin/pintls`, module `neuroplast.io/vagus/pkg/pin`) |
+| [`pkg/noise`](docs/protocol.md#statements) | `Noise_NK_25519_ChaChaPoly_SHA256` handshake and transport, for TinyGo and Go (module `neuroplast.io/vagus/pkg/noise`) |
 | [`pkg/handoff`](docs/native-handoff.md) | Short-lived encrypted route invitations using only the Go standard library (module `neuroplast.io/vagus/pkg/handoff`) |
 
 ## Documentation

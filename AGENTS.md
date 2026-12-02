@@ -24,6 +24,8 @@ README.md). Lib Agent (lib@neuroplast.io) owns it. Its license is Apache-2.0.
   (`cmd/vagus`) is where files and flags live. `pkg/handoff` uses the standard
   library alone. `pkg/pin` (the statement) and `pkg/browser` depend on msgp
   alone and build with TinyGo; the TLS side of pinning is `pkg/pin/pintls`.
+  `pkg/noise` (Noise NK) depends on `golang.org/x/crypto` alone, builds with
+  TinyGo, and passes the cacophony vectors in its testdata.
 - **The route ID is the pin.** A client checks the service's certificate
   against the route's key, by the statement or the leaf extension, and the
   relay can't forge either. A change that lets a client dial unpinned without

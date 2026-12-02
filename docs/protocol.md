@@ -87,7 +87,7 @@ An admitted connector publishes its route's statement (`pkg/pin`; see [Certifica
 
 A statement is a MessagePack map `{statement, signature}`:
 
-- `statement`: an encoded MessagePack map `{key, leaves, data}` where `key` is the 32-byte Ed25519 public key, `leaves` is 1 to 4 maps `{sha256, not_before, not_after}` using MessagePack timestamps, and `data` is up to 2,048 bytes of application data.
+- `statement`: an encoded MessagePack map `{key, leaves, noise, data}` where `key` is the 32-byte Ed25519 public key, `leaves` is 1 to 4 maps `{sha256, not_before, not_after}` using MessagePack timestamps, `noise` is 0 to 4 maps `{key, not_before, not_after}` holding 32-byte X25519 static keys for `Noise_NK_25519_ChaChaPoly_SHA256` (`pkg/noise`), and `data` is up to 2,048 bytes of application data. A reader keeps a leaf or a Noise key only while it is valid and was issued for less than two weeks. A `pintls` keyring makes one Noise key per leaf, with the leaf's validity.
 - `signature`: the Ed25519 signature over `"vagus statement v1\x00"` concatenated with the `statement` bytes.
 
 A reader decodes the envelope and the statement to find `key`, checks that its route ID is the one expected, then checks the signature over the `statement` bytes as they arrived, never over a re-encoding of them. It uses no other field until both checks pass.

@@ -191,8 +191,9 @@ export async function fetchStatement(relayURL, id, { signal } = {}) {
 }
 
 // statement fetches and checks route id's statement:
-// { bytes, key, leaves: [{ sha256, notBefore, notAfter }], data }, with the
-// leaves valid at now. It rejects with a VagusError by name.
+// { bytes, key, leaves: [{ sha256, notBefore, notAfter }],
+// noiseKeys: [{ key, notBefore, notAfter }], data }, with the leaves and Noise
+// keys valid at now. It rejects with a VagusError by name.
 export async function statement(relayURL, id, { signal, now = new Date() } = {}) {
   const bytes = await fetchStatement(relayURL, id, { signal });
   if (bytes === null) throw new VagusError("no-statement", "the relay holds no statement for this route");
@@ -200,7 +201,8 @@ export async function statement(relayURL, id, { signal, now = new Date() } = {})
 }
 
 // verifyStatement checks bytes is a statement the key route id names signed,
-// and keeps the leaves valid at now and for less than two weeks: package
+// and keeps the leaves and Noise keys valid at now and for less than two
+// weeks: package
 // pin's Verify, with the same test vectors.
 export async function verifyStatement(bytes, id, now = new Date()) {
   if (!(bytes instanceof Uint8Array) || bytes.length > MAX_STATEMENT) {
@@ -218,11 +220,11 @@ export async function verifyStatement(bytes, id, now = new Date()) {
     throw new VagusError("wrong-route", "the statement's signature doesn't match the route's key");
   }
   const at = now.getTime();
-  const leaves = body.leaves.filter(l =>
-    l.notBefore.getTime() <= at && at < l.notAfter.getTime() &&
-    l.notAfter.getTime() - l.notBefore.getTime() < MAX_LIFETIME);
+  const valid = l => l.notBefore.getTime() <= at && at < l.notAfter.getTime() &&
+    l.notAfter.getTime() - l.notBefore.getTime() < MAX_LIFETIME;
+  const leaves = body.leaves.filter(valid);
   if (leaves.length === 0) throw new VagusError("no-valid-leaf", "no certificate the statement lists is valid now");
-  return { bytes, key: body.key, leaves, data: body.data };
+  return { bytes, key: body.key, leaves, noiseKeys: body.noise.filter(valid), data: body.data };
 }
 
 // routeID is the route ID of an Ed25519 public key: lowercase, unpadded
@@ -350,7 +352,7 @@ function decodeSigned(b) {
 
 function decodeStatement(b) {
   const r = reader(b);
-  const out = { key: new Uint8Array(0), leaves: [], data: new Uint8Array(0) };
+  const out = { key: new Uint8Array(0), leaves: [], noise: [], data: new Uint8Array(0) };
   for (let n = r.map(); n > 0; n--) {
     const k = r.key();
     if (k === "key") out.key = r.bin(32);
@@ -367,6 +369,19 @@ function decodeStatement(b) {
         }
         if (leaf.sha256?.length !== 32 || !leaf.notBefore || !leaf.notAfter) throw new Error("incomplete leaf");
         out.leaves.push(leaf);
+      }
+    } else if (k === "noise") {
+      for (let m = r.array(4); m > 0; m--) {
+        const nk = {};
+        for (let f = r.map(); f > 0; f--) {
+          const fk = r.key();
+          if (fk === "key") nk.key = r.bin(32);
+          else if (fk === "not_before") nk.notBefore = r.time();
+          else if (fk === "not_after") nk.notAfter = r.time();
+          else r.skip();
+        }
+        if (nk.key?.length !== 32 || !nk.notBefore || !nk.notAfter) throw new Error("incomplete Noise key");
+        out.noise.push(nk);
       }
     } else r.skip();
   }

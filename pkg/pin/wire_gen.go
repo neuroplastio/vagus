@@ -109,6 +109,102 @@ func (z *msgLeaf) Msgsize() (s int) {
 }
 
 // DecodeMsg implements msgp.Decodable
+func (z *msgNoiseKey) DecodeMsg(dc *msgp.Reader) (err error) {
+	var field []byte
+	_ = field
+	var zb0001 uint32
+	zb0001, err = dc.ReadMapHeader()
+	if err != nil {
+		err = msgp.WrapError(err)
+		return
+	}
+	if zb0001 > z5817a858limitMaps {
+		err = msgp.ErrLimitExceeded
+		return
+	}
+	for zb0001 > 0 {
+		zb0001--
+		field, err = dc.ReadMapKeyPtr()
+		if err != nil {
+			err = msgp.WrapError(err)
+			return
+		}
+		switch msgp.UnsafeString(field) {
+		case "key":
+			z.Key, err = dc.ReadBytesLimit(z.Key, 32)
+			if err == nil && z.Key == nil {
+				z.Key = []byte{}
+			}
+			if err != nil {
+				err = msgp.WrapError(err, "Key")
+				return
+			}
+		case "not_before":
+			z.NotBefore, err = dc.ReadTimeUTC()
+			if err != nil {
+				err = msgp.WrapError(err, "NotBefore")
+				return
+			}
+		case "not_after":
+			z.NotAfter, err = dc.ReadTimeUTC()
+			if err != nil {
+				err = msgp.WrapError(err, "NotAfter")
+				return
+			}
+		default:
+			err = dc.Skip()
+			if err != nil {
+				err = msgp.WrapError(err)
+				return
+			}
+		}
+	}
+	return
+}
+
+// EncodeMsg implements msgp.Encodable
+func (z *msgNoiseKey) EncodeMsg(en *msgp.Writer) (err error) {
+	// map header, size 3
+	// write "key"
+	err = en.Append(0x83, 0xa3, 0x6b, 0x65, 0x79)
+	if err != nil {
+		return
+	}
+	err = en.WriteBytes(z.Key)
+	if err != nil {
+		err = msgp.WrapError(err, "Key")
+		return
+	}
+	// write "not_before"
+	err = en.Append(0xaa, 0x6e, 0x6f, 0x74, 0x5f, 0x62, 0x65, 0x66, 0x6f, 0x72, 0x65)
+	if err != nil {
+		return
+	}
+	err = en.WriteTimeExt(z.NotBefore)
+	if err != nil {
+		err = msgp.WrapError(err, "NotBefore")
+		return
+	}
+	// write "not_after"
+	err = en.Append(0xa9, 0x6e, 0x6f, 0x74, 0x5f, 0x61, 0x66, 0x74, 0x65, 0x72)
+	if err != nil {
+		return
+	}
+	err = en.WriteTimeExt(z.NotAfter)
+	if err != nil {
+		err = msgp.WrapError(err, "NotAfter")
+		return
+	}
+	return
+}
+
+// Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
+func (z *msgNoiseKey) Msgsize() (s int) {
+	s = 1 + 4 + msgp.BytesPrefixSize + len(z.Key) + 11 + msgp.TimeSize + 10 + msgp.TimeSize
+	return
+}
+
+// DecodeMsg implements msgp.Decodable
 func (z *msgSigned) DecodeMsg(dc *msgp.Reader) (err error) {
 	var field []byte
 	_ = field
@@ -287,6 +383,71 @@ func (z *msgStatement) DecodeMsg(dc *msgp.Reader) (err error) {
 					}
 				}
 			}
+		case "noise":
+			var zb0004 uint32
+			zb0004, err = dc.ReadArrayHeader()
+			if err != nil {
+				err = msgp.WrapError(err, "Noise")
+				return
+			}
+			if zb0004 > 4 {
+				err = msgp.ErrLimitExceeded
+				return
+			}
+			if cap(z.Noise) >= int(zb0004) {
+				z.Noise = (z.Noise)[:zb0004]
+			} else {
+				z.Noise = make([]msgNoiseKey, zb0004)
+			}
+			for za0002 := range z.Noise {
+				var zb0005 uint32
+				zb0005, err = dc.ReadMapHeader()
+				if err != nil {
+					err = msgp.WrapError(err, "Noise", za0002)
+					return
+				}
+				if zb0005 > 4 {
+					err = msgp.ErrLimitExceeded
+					return
+				}
+				for zb0005 > 0 {
+					zb0005--
+					field, err = dc.ReadMapKeyPtr()
+					if err != nil {
+						err = msgp.WrapError(err, "Noise", za0002)
+						return
+					}
+					switch msgp.UnsafeString(field) {
+					case "key":
+						z.Noise[za0002].Key, err = dc.ReadBytesLimit(z.Noise[za0002].Key, 32)
+						if err == nil && z.Noise[za0002].Key == nil {
+							z.Noise[za0002].Key = []byte{}
+						}
+						if err != nil {
+							err = msgp.WrapError(err, "Noise", za0002, "Key")
+							return
+						}
+					case "not_before":
+						z.Noise[za0002].NotBefore, err = dc.ReadTimeUTC()
+						if err != nil {
+							err = msgp.WrapError(err, "Noise", za0002, "NotBefore")
+							return
+						}
+					case "not_after":
+						z.Noise[za0002].NotAfter, err = dc.ReadTimeUTC()
+						if err != nil {
+							err = msgp.WrapError(err, "Noise", za0002, "NotAfter")
+							return
+						}
+					default:
+						err = dc.Skip()
+						if err != nil {
+							err = msgp.WrapError(err, "Noise", za0002)
+							return
+						}
+					}
+				}
+			}
 		case "data":
 			z.Data, err = dc.ReadBytesLimit(z.Data, 2048)
 			if err == nil && z.Data == nil {
@@ -309,9 +470,9 @@ func (z *msgStatement) DecodeMsg(dc *msgp.Reader) (err error) {
 
 // EncodeMsg implements msgp.Encodable
 func (z *msgStatement) EncodeMsg(en *msgp.Writer) (err error) {
-	// map header, size 3
+	// map header, size 4
 	// write "key"
-	err = en.Append(0x83, 0xa3, 0x6b, 0x65, 0x79)
+	err = en.Append(0x84, 0xa3, 0x6b, 0x65, 0x79)
 	if err != nil {
 		return
 	}
@@ -363,6 +524,49 @@ func (z *msgStatement) EncodeMsg(en *msgp.Writer) (err error) {
 			return
 		}
 	}
+	// write "noise"
+	err = en.Append(0xa5, 0x6e, 0x6f, 0x69, 0x73, 0x65)
+	if err != nil {
+		return
+	}
+	err = en.WriteArrayHeader(uint32(len(z.Noise)))
+	if err != nil {
+		err = msgp.WrapError(err, "Noise")
+		return
+	}
+	for za0002 := range z.Noise {
+		// map header, size 3
+		// write "key"
+		err = en.Append(0x83, 0xa3, 0x6b, 0x65, 0x79)
+		if err != nil {
+			return
+		}
+		err = en.WriteBytes(z.Noise[za0002].Key)
+		if err != nil {
+			err = msgp.WrapError(err, "Noise", za0002, "Key")
+			return
+		}
+		// write "not_before"
+		err = en.Append(0xaa, 0x6e, 0x6f, 0x74, 0x5f, 0x62, 0x65, 0x66, 0x6f, 0x72, 0x65)
+		if err != nil {
+			return
+		}
+		err = en.WriteTimeExt(z.Noise[za0002].NotBefore)
+		if err != nil {
+			err = msgp.WrapError(err, "Noise", za0002, "NotBefore")
+			return
+		}
+		// write "not_after"
+		err = en.Append(0xa9, 0x6e, 0x6f, 0x74, 0x5f, 0x61, 0x66, 0x74, 0x65, 0x72)
+		if err != nil {
+			return
+		}
+		err = en.WriteTimeExt(z.Noise[za0002].NotAfter)
+		if err != nil {
+			err = msgp.WrapError(err, "Noise", za0002, "NotAfter")
+			return
+		}
+	}
 	// write "data"
 	err = en.Append(0xa4, 0x64, 0x61, 0x74, 0x61)
 	if err != nil {
@@ -381,6 +585,10 @@ func (z *msgStatement) Msgsize() (s int) {
 	s = 1 + 4 + msgp.BytesPrefixSize + len(z.Key) + 7 + msgp.ArrayHeaderSize
 	for za0001 := range z.Leaves {
 		s += 1 + 7 + msgp.BytesPrefixSize + len(z.Leaves[za0001].SHA256) + 11 + msgp.TimeSize + 10 + msgp.TimeSize
+	}
+	s += 6 + msgp.ArrayHeaderSize
+	for za0002 := range z.Noise {
+		s += 1 + 4 + msgp.BytesPrefixSize + len(z.Noise[za0002].Key) + 11 + msgp.TimeSize + 10 + msgp.TimeSize
 	}
 	s += 5 + msgp.BytesPrefixSize + len(z.Data)
 	return

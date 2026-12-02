@@ -5,10 +5,12 @@ export class VagusError extends Error {
   code: RefusalCode;
 }
 export type Leaf = { sha256: Uint8Array<ArrayBuffer>; notBefore: Date; notAfter: Date };
+export type NoiseKey = { key: Uint8Array<ArrayBuffer>; notBefore: Date; notAfter: Date };
 export type Statement = {
   bytes: Uint8Array<ArrayBuffer>;
   key: Uint8Array<ArrayBuffer>;
   leaves: Leaf[];
+  noiseKeys: NoiseKey[];
   data: Uint8Array<ArrayBuffer>;
 };
 export type DialOptions = {

@@ -2,8 +2,10 @@ package pintls
 
 import (
 	"bytes"
+	"crypto/ecdh"
 	"crypto/ecdsa"
 	"crypto/ed25519"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
@@ -28,12 +30,19 @@ const (
 	SwitchBefore = 24 * time.Hour
 )
 
-// Keyring holds a route's leaves, oldest first, and rotates them. It reads
-// no clock: every call takes the time. It is safe for concurrent use.
+// Keyring holds a route's leaves, oldest first, and rotates them. Each leaf
+// has a Noise static key beside it, valid as long, for clients that reach the
+// service through the relay's own TLS. It reads no clock: every call takes
+// the time. It is safe for concurrent use.
 type Keyring struct {
 	mu       sync.Mutex
 	identity ed25519.PrivateKey
-	leaves   []*tls.Certificate
+	leaves   []held
+}
+
+type held struct {
+	cert  *tls.Certificate
+	noise *ecdh.PrivateKey
 }
 
 // NewKeyring is an empty keyring for identity's route. Call Rotate before
@@ -50,20 +59,24 @@ func (k *Keyring) Rotate(now time.Time) (changed bool, err error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	kept := k.leaves[:0]
-	for _, c := range k.leaves {
-		if now.Before(c.Leaf.NotAfter) {
-			kept = append(kept, c)
+	for _, h := range k.leaves {
+		if now.Before(h.cert.Leaf.NotAfter) {
+			kept = append(kept, h)
 		} else {
 			changed = true
 		}
 	}
 	k.leaves = kept
-	if n := len(k.leaves); n == 0 || k.leaves[n-1].Leaf.NotAfter.Sub(now) < RenewBefore {
+	if n := len(k.leaves); n == 0 || k.leaves[n-1].cert.Leaf.NotAfter.Sub(now) < RenewBefore {
 		c, err := NewLeaf(k.identity, now, LeafLifetime)
 		if err != nil {
 			return changed, err
 		}
-		k.leaves = append(k.leaves, c)
+		noise, err := ecdh.X25519().GenerateKey(rand.Reader)
+		if err != nil {
+			return changed, err
+		}
+		k.leaves = append(k.leaves, held{cert: c, noise: noise})
 		changed = true
 	}
 	if n := len(k.leaves); n > pin.MaxLeaves {
@@ -79,7 +92,8 @@ func (k *Keyring) Certificate(now time.Time) *tls.Certificate {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	var newest *tls.Certificate
-	for _, c := range k.leaves {
+	for _, h := range k.leaves {
+		c := h.cert
 		if !pin.ValidAt(c.Leaf.NotBefore, c.Leaf.NotAfter, now) {
 			continue
 		}
@@ -91,30 +105,49 @@ func (k *Keyring) Certificate(now time.Time) *tls.Certificate {
 	return newest
 }
 
-// Statement signs every leaf the keyring holds, with data, the
-// application's own bytes (at most pin.MaxData).
+// NoiseKeys are the Noise static keys of the leaves not yet expired at now,
+// for noise.Respond: a client may use any one of them. They include the next
+// leaf's key before the leaf is valid, which a client won't use yet. A
+// keyring's leaves are always issued for less than pin.MaxLifetime, so these
+// are the keys pin.Verify keeps, and that next one.
+func (k *Keyring) NoiseKeys(now time.Time) []*ecdh.PrivateKey {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	var keys []*ecdh.PrivateKey
+	for _, h := range k.leaves {
+		if now.Before(h.cert.Leaf.NotAfter) {
+			keys = append(keys, h.noise)
+		}
+	}
+	return keys
+}
+
+// Statement signs every leaf the keyring holds and its Noise key, with data,
+// the application's own bytes (at most pin.MaxData).
 func (k *Keyring) Statement(data []byte) ([]byte, error) {
 	k.mu.Lock()
 	leaves := make([]pin.Leaf, len(k.leaves))
-	for i, c := range k.leaves {
-		leaves[i] = LeafOf(c.Leaf)
+	noise := make([]pin.NoiseKey, len(k.leaves))
+	for i, h := range k.leaves {
+		leaves[i] = LeafOf(h.cert.Leaf)
+		noise[i] = pin.NoiseKey{Key: [32]byte(h.noise.PublicKey().Bytes()), NotBefore: leaves[i].NotBefore, NotAfter: leaves[i].NotAfter}
 	}
 	k.mu.Unlock()
-	return pin.Sign(k.identity, leaves, data)
+	return pin.Sign(k.identity, pin.Statement{Leaves: leaves, NoiseKeys: noise, Data: data})
 }
 
-// State is the keyring's leaves with their private keys, for Restore: keep it
-// as secret as the identity key.
+// State is the keyring's leaves with their private keys and Noise keys, for
+// Restore: keep it as secret as the identity key.
 func (k *Keyring) State() ([]byte, error) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	var st msgState
-	for _, c := range k.leaves {
-		key, err := x509.MarshalPKCS8PrivateKey(c.PrivateKey)
+	for _, h := range k.leaves {
+		key, err := x509.MarshalPKCS8PrivateKey(h.cert.PrivateKey)
 		if err != nil {
 			return nil, err
 		}
-		st.Leaves = append(st.Leaves, msgStateLeaf{Certificate: c.Certificate[0], Key: key})
+		st.Leaves = append(st.Leaves, msgStateLeaf{Certificate: h.cert.Certificate[0], Key: key, Noise: h.noise.Bytes()})
 	}
 	var b bytes.Buffer
 	w := msgp.NewWriter(&b)
@@ -128,8 +161,9 @@ func (k *Keyring) State() ([]byte, error) {
 }
 
 // Restore is a keyring for identity with the leaves state holds. It refuses a
-// state whose leaves identity didn't sign. The next Rotate drops what has
-// expired and reports it as a change.
+// state whose leaves identity didn't sign. It drops a leaf saved without a
+// Noise key, by a keyring from before them. The next Rotate drops what has
+// expired, makes a leaf if none is left, and reports either as a change.
 func Restore(identity ed25519.PrivateKey, state []byte) (*Keyring, error) {
 	var st msgState
 	r := msgp.NewReader(bytes.NewReader(state))
@@ -141,6 +175,13 @@ func Restore(identity ed25519.PrivateKey, state []byte) (*Keyring, error) {
 	route := pin.RouteID(identity.Public().(ed25519.PublicKey))
 	k := &Keyring{identity: identity}
 	for _, l := range st.Leaves {
+		if len(l.Noise) == 0 {
+			continue
+		}
+		noise, err := ecdh.X25519().NewPrivateKey(l.Noise)
+		if err != nil {
+			return nil, err
+		}
 		leaf, err := x509.ParseCertificate(l.Certificate)
 		if err != nil {
 			return nil, err
@@ -156,7 +197,7 @@ func Restore(identity ed25519.PrivateKey, state []byte) (*Keyring, error) {
 		if err := verifySignature(leaf, route); err != nil {
 			return nil, err
 		}
-		k.leaves = append(k.leaves, &tls.Certificate{Certificate: [][]byte{l.Certificate}, PrivateKey: priv, Leaf: leaf})
+		k.leaves = append(k.leaves, held{cert: &tls.Certificate{Certificate: [][]byte{l.Certificate}, PrivateKey: priv, Leaf: leaf}, noise: noise})
 	}
 	return k, nil
 }

@@ -41,6 +41,7 @@ for (const v of vectors) {
     }
     const st = await run;
     assert.deepEqual(st.leaves.map(l => toHex(l.sha256)), v.hashes);
+    assert.deepEqual(st.noiseKeys.map(n => toHex(n.key)), v.noise ?? []);
     assert.equal(toHex(st.data), v.data ?? "");
     assert.equal(await routeID(st.key), v.route);
   });

@@ -39,6 +39,8 @@ const (
 	MaxData = 2048
 	// MaxLeaves bounds the leaves a statement lists.
 	MaxLeaves = 4
+	// MaxNoiseKeys bounds the Noise static keys a statement lists.
+	MaxNoiseKeys = 4
 	// MaxLifetime is the validity a leaf must stay under: browsers accept a
 	// pinned certificate only if it is valid for less than two weeks.
 	MaxLifetime = 14 * 24 * time.Hour
@@ -64,6 +66,16 @@ type Leaf struct {
 	NotAfter  time.Time
 }
 
+// NoiseKey is a Noise static key (X25519) as a statement lists it: a client
+// that can't pin a certificate, such as one behind a relay's own TLS, runs
+// Noise NK to the service with it instead. Of those valid, a client uses the
+// one with the latest NotAfter.
+type NoiseKey struct {
+	Key       [32]byte
+	NotBefore time.Time
+	NotAfter  time.Time
+}
+
 // Statement is a verified statement.
 type Statement struct {
 	// Key is the identity key: its RouteID is the route's.
@@ -71,6 +83,10 @@ type Statement struct {
 	// Leaves are the certificates the identity key vouches for. Verify keeps
 	// only those valid at the time it is given.
 	Leaves []Leaf
+	// NoiseKeys are the Noise static keys the identity key vouches for,
+	// valid as leaves are. Verify keeps only those valid at the time it is
+	// given, and a statement may list none.
+	NoiseKeys []NoiseKey
 	// Data is the application's, signed with the rest.
 	Data []byte
 }
@@ -82,22 +98,34 @@ func RouteID(key ed25519.PublicKey) string {
 	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(digest[:]))
 }
 
-// Sign makes a statement: identity's signature over leaves and data.
-func Sign(identity ed25519.PrivateKey, leaves []Leaf, data []byte) ([]byte, error) {
+// Sign makes a statement: identity's signature over what st lists. st.Key
+// may be left nil; otherwise it must be identity's public key.
+func Sign(identity ed25519.PrivateKey, st Statement) ([]byte, error) {
+	public := identity.Public().(ed25519.PublicKey)
+	if st.Key != nil && !public.Equal(st.Key) {
+		return nil, errors.New("pin: the statement's key isn't the identity's")
+	}
+	leaves, noise, data := st.Leaves, st.NoiseKeys, st.Data
 	if len(leaves) == 0 || len(leaves) > MaxLeaves {
 		return nil, errors.New("pin: a statement lists 1 to 4 leaves")
+	}
+	if len(noise) > MaxNoiseKeys {
+		return nil, errors.New("pin: a statement lists at most 4 Noise keys")
 	}
 	if len(data) > MaxData {
 		return nil, errors.New("pin: statement data over MaxData")
 	}
-	st := msgStatement{Key: identity.Public().(ed25519.PublicKey), Data: data, Leaves: make([]msgLeaf, len(leaves))}
+	msg := msgStatement{Key: public, Data: data, Leaves: make([]msgLeaf, len(leaves))}
 	for i, l := range leaves {
-		st.Leaves[i] = msgLeaf{SHA256: l.SHA256[:], NotBefore: l.NotBefore.UTC(), NotAfter: l.NotAfter.UTC()}
+		msg.Leaves[i] = msgLeaf{SHA256: l.SHA256[:], NotBefore: l.NotBefore.UTC(), NotAfter: l.NotAfter.UTC()}
+	}
+	for _, n := range noise {
+		msg.Noise = append(msg.Noise, msgNoiseKey{Key: n.Key[:], NotBefore: n.NotBefore.UTC(), NotAfter: n.NotAfter.UTC()})
 	}
 	// A statement is signed bytes, so it is encoded whole before it is
 	// signed; both encodings are a few hundred bytes to a few KiB.
 	var body bytes.Buffer
-	if err := encode(&body, &st); err != nil {
+	if err := encode(&body, &msg); err != nil {
 		return nil, err
 	}
 	signed := msgSigned{Statement: body.Bytes(), Signature: ed25519.Sign(identity, append([]byte(statementContext), body.Bytes()...))}
@@ -152,12 +180,18 @@ func Open(b []byte, routeID string) (Statement, error) {
 		}
 		out.Leaves = append(out.Leaves, Leaf{SHA256: [32]byte(l.SHA256), NotBefore: l.NotBefore, NotAfter: l.NotAfter})
 	}
+	for _, n := range st.Noise {
+		if len(n.Key) != 32 {
+			return Statement{}, errMalformed
+		}
+		out.NoiseKeys = append(out.NoiseKeys, NoiseKey{Key: [32]byte(n.Key), NotBefore: n.NotBefore, NotAfter: n.NotAfter})
+	}
 	return out, nil
 }
 
 // Verify checks that b is a statement signed by the key routeID names, and
-// keeps the leaves valid at now and for less than MaxLifetime. It returns
-// ErrWrongRoute or ErrNoValidLeaf by name.
+// keeps the leaves and Noise keys valid at now and for less than MaxLifetime.
+// It returns ErrWrongRoute or ErrNoValidLeaf by name.
 func Verify(b []byte, routeID string, now time.Time) (Statement, error) {
 	st, err := Open(b, routeID)
 	if err != nil {
@@ -173,6 +207,13 @@ func Verify(b []byte, routeID string, now time.Time) (Statement, error) {
 		return Statement{}, ErrNoValidLeaf
 	}
 	st.Leaves = valid
+	noise := st.NoiseKeys[:0]
+	for _, n := range st.NoiseKeys {
+		if ValidAt(n.NotBefore, n.NotAfter, now) {
+			noise = append(noise, n)
+		}
+	}
+	st.NoiseKeys = noise
 	return st, nil
 }
 

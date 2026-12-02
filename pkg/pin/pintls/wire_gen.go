@@ -87,6 +87,15 @@ func (z *msgState) DecodeMsg(dc *msgp.Reader) (err error) {
 							err = msgp.WrapError(err, "Leaves", za0001, "Key")
 							return
 						}
+					case "noise":
+						z.Leaves[za0001].Noise, err = dc.ReadBytesLimit(z.Leaves[za0001].Noise, 32)
+						if err == nil && z.Leaves[za0001].Noise == nil {
+							z.Leaves[za0001].Noise = []byte{}
+						}
+						if err != nil {
+							err = msgp.WrapError(err, "Leaves", za0001, "Noise")
+							return
+						}
 					default:
 						err = dc.Skip()
 						if err != nil {
@@ -121,9 +130,9 @@ func (z *msgState) EncodeMsg(en *msgp.Writer) (err error) {
 		return
 	}
 	for za0001 := range z.Leaves {
-		// map header, size 2
+		// map header, size 3
 		// write "certificate"
-		err = en.Append(0x82, 0xab, 0x63, 0x65, 0x72, 0x74, 0x69, 0x66, 0x69, 0x63, 0x61, 0x74, 0x65)
+		err = en.Append(0x83, 0xab, 0x63, 0x65, 0x72, 0x74, 0x69, 0x66, 0x69, 0x63, 0x61, 0x74, 0x65)
 		if err != nil {
 			return
 		}
@@ -142,6 +151,16 @@ func (z *msgState) EncodeMsg(en *msgp.Writer) (err error) {
 			err = msgp.WrapError(err, "Leaves", za0001, "Key")
 			return
 		}
+		// write "noise"
+		err = en.Append(0xa5, 0x6e, 0x6f, 0x69, 0x73, 0x65)
+		if err != nil {
+			return
+		}
+		err = en.WriteBytes(z.Leaves[za0001].Noise)
+		if err != nil {
+			err = msgp.WrapError(err, "Leaves", za0001, "Noise")
+			return
+		}
 	}
 	return
 }
@@ -150,7 +169,7 @@ func (z *msgState) EncodeMsg(en *msgp.Writer) (err error) {
 func (z *msgState) Msgsize() (s int) {
 	s = 1 + 7 + msgp.ArrayHeaderSize
 	for za0001 := range z.Leaves {
-		s += 1 + 12 + msgp.BytesPrefixSize + len(z.Leaves[za0001].Certificate) + 4 + msgp.BytesPrefixSize + len(z.Leaves[za0001].Key)
+		s += 1 + 12 + msgp.BytesPrefixSize + len(z.Leaves[za0001].Certificate) + 4 + msgp.BytesPrefixSize + len(z.Leaves[za0001].Key) + 6 + msgp.BytesPrefixSize + len(z.Leaves[za0001].Noise)
 	}
 	return
 }
@@ -195,6 +214,15 @@ func (z *msgStateLeaf) DecodeMsg(dc *msgp.Reader) (err error) {
 				err = msgp.WrapError(err, "Key")
 				return
 			}
+		case "noise":
+			z.Noise, err = dc.ReadBytesLimit(z.Noise, 32)
+			if err == nil && z.Noise == nil {
+				z.Noise = []byte{}
+			}
+			if err != nil {
+				err = msgp.WrapError(err, "Noise")
+				return
+			}
 		default:
 			err = dc.Skip()
 			if err != nil {
@@ -208,9 +236,9 @@ func (z *msgStateLeaf) DecodeMsg(dc *msgp.Reader) (err error) {
 
 // EncodeMsg implements msgp.Encodable
 func (z *msgStateLeaf) EncodeMsg(en *msgp.Writer) (err error) {
-	// map header, size 2
+	// map header, size 3
 	// write "certificate"
-	err = en.Append(0x82, 0xab, 0x63, 0x65, 0x72, 0x74, 0x69, 0x66, 0x69, 0x63, 0x61, 0x74, 0x65)
+	err = en.Append(0x83, 0xab, 0x63, 0x65, 0x72, 0x74, 0x69, 0x66, 0x69, 0x63, 0x61, 0x74, 0x65)
 	if err != nil {
 		return
 	}
@@ -229,11 +257,21 @@ func (z *msgStateLeaf) EncodeMsg(en *msgp.Writer) (err error) {
 		err = msgp.WrapError(err, "Key")
 		return
 	}
+	// write "noise"
+	err = en.Append(0xa5, 0x6e, 0x6f, 0x69, 0x73, 0x65)
+	if err != nil {
+		return
+	}
+	err = en.WriteBytes(z.Noise)
+	if err != nil {
+		err = msgp.WrapError(err, "Noise")
+		return
+	}
 	return
 }
 
 // Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
 func (z *msgStateLeaf) Msgsize() (s int) {
-	s = 1 + 12 + msgp.BytesPrefixSize + len(z.Certificate) + 4 + msgp.BytesPrefixSize + len(z.Key)
+	s = 1 + 12 + msgp.BytesPrefixSize + len(z.Certificate) + 4 + msgp.BytesPrefixSize + len(z.Key) + 6 + msgp.BytesPrefixSize + len(z.Noise)
 	return
 }

@@ -145,3 +145,58 @@ func TestKeyringSchedule(t *testing.T) {
 		t.Fatal("restored another identity's leaves")
 	}
 }
+
+// The statement lists a Noise key per leaf, the keyring answers with the
+// same keys, and a restore keeps them.
+func TestKeyringNoiseKeys(t *testing.T) {
+	id, route := identity(t)
+	k := pintls.NewKeyring(id)
+	t0 := time.Now()
+	renew := t0.Add(pintls.LeafLifetime - pintls.RenewBefore + time.Minute)
+	for _, at := range []time.Time{t0, renew} {
+		if _, err := k.Rotate(at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	public := func(k *pintls.Keyring, at time.Time) (keys []string) {
+		for _, n := range k.NoiseKeys(at) {
+			keys = append(keys, string(n.PublicKey().Bytes()))
+		}
+		return keys
+	}
+	b, err := k.Statement(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := pin.Verify(b, route, renew)
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := public(k, renew)
+	if len(st.NoiseKeys) != 2 || len(held) != 2 {
+		t.Fatalf("%d Noise keys listed, %d held", len(st.NoiseKeys), len(held))
+	}
+	for i, n := range st.NoiseKeys {
+		if string(n.Key[:]) != held[i] {
+			t.Fatalf("listed key %d isn't the held one", i)
+		}
+		if n.NotAfter != st.Leaves[i].NotAfter {
+			t.Fatalf("key %d isn't valid as its leaf is", i)
+		}
+	}
+	state, err := k.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := pintls.Restore(id, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := public(r, renew); len(got) != 2 || got[0] != held[0] || got[1] != held[1] {
+		t.Fatal("a restore changed the Noise keys")
+	}
+	// Once the first leaf expires, so does its Noise key.
+	if got := public(r, t0.Add(pintls.LeafLifetime+time.Minute)); len(got) != 1 || got[0] != held[1] {
+		t.Fatal("an expired leaf's Noise key is still held")
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -24,7 +25,8 @@ type vector struct {
 	Now       string   `json:"now"`  // RFC 3339
 	Want      string   `json:"want"` // ok, wrong-route, no-valid-leaf, malformed
 	Hashes    []string `json:"hashes,omitempty"`
-	Data      string   `json:"data,omitempty"` // hex
+	Noise     []string `json:"noise,omitempty"` // hex keys
+	Data      string   `json:"data,omitempty"`  // hex
 }
 
 func key(seed byte) ed25519.PrivateKey {
@@ -53,17 +55,29 @@ func makeVectors(t *testing.T) []vector {
 	// A keyring's leaves carry nanoseconds, which msgpack writes in a
 	// timestamp's longer form.
 	fine := pin.Leaf{SHA256: hash(0xdd), NotBefore: t0.Add(1500 * time.Millisecond), NotAfter: t0.Add(13*day + 123456789)}
-	sign := func(k ed25519.PrivateKey, data []byte, leaves ...pin.Leaf) []byte {
-		b, err := pin.Sign(k, leaves, data)
+	noiseNow := pin.NoiseKey{Key: hash(0x11), NotBefore: t0, NotAfter: t0.Add(13 * day)}
+	noiseNext := pin.NoiseKey{Key: hash(0x22), NotBefore: t0.Add(7 * day), NotAfter: t0.Add(20 * day)}
+	noiseLong := pin.NoiseKey{Key: hash(0x33), NotBefore: t0, NotAfter: t0.Add(14 * day)}
+	signNoise := func(k ed25519.PrivateKey, data []byte, noise []pin.NoiseKey, leaves ...pin.Leaf) []byte {
+		b, err := pin.Sign(k, pin.Statement{Leaves: leaves, NoiseKeys: noise, Data: data})
 		if err != nil {
 			t.Fatal(err)
 		}
 		return b
 	}
-	good := sign(id, []byte("app data"), current, next)
+	sign := func(k ed25519.PrivateKey, data []byte, leaves ...pin.Leaf) []byte {
+		return signNoise(k, data, nil, leaves...)
+	}
+	good := signNoise(id, []byte("app data"), []pin.NoiseKey{noiseNow, noiseNext}, current, next)
 	tampered := append([]byte(nil), good...)
 	tampered[len(tampered)-1] ^= 1
 	at := func(d time.Duration) string { return t0.Add(d).Format(time.RFC3339) }
+	nx := func(ns ...pin.NoiseKey) (out []string) {
+		for _, n := range ns {
+			out = append(out, hex.EncodeToString(n.Key[:]))
+		}
+		return out
+	}
 	hx := func(hs ...[32]byte) (out []string) {
 		for _, h := range hs {
 			out = append(out, hex.EncodeToString(h[:]))
@@ -71,11 +85,12 @@ func makeVectors(t *testing.T) []vector {
 		return out
 	}
 	return []vector{
-		{Name: "current leaf only", Statement: hex.EncodeToString(good), Route: route, Now: at(day), Want: "ok", Hashes: hx(current.SHA256), Data: hex.EncodeToString([]byte("app data"))},
-		{Name: "both leaves", Statement: hex.EncodeToString(good), Route: route, Now: at(10 * day), Want: "ok", Hashes: hx(current.SHA256, next.SHA256), Data: hex.EncodeToString([]byte("app data"))},
-		{Name: "next leaf only", Statement: hex.EncodeToString(good), Route: route, Now: at(15 * day), Want: "ok", Hashes: hx(next.SHA256), Data: hex.EncodeToString([]byte("app data"))},
+		{Name: "current leaf only", Statement: hex.EncodeToString(good), Route: route, Now: at(day), Want: "ok", Hashes: hx(current.SHA256), Noise: nx(noiseNow), Data: hex.EncodeToString([]byte("app data"))},
+		{Name: "both leaves", Statement: hex.EncodeToString(good), Route: route, Now: at(10 * day), Want: "ok", Hashes: hx(current.SHA256, next.SHA256), Noise: nx(noiseNow, noiseNext), Data: hex.EncodeToString([]byte("app data"))},
+		{Name: "next leaf only", Statement: hex.EncodeToString(good), Route: route, Now: at(15 * day), Want: "ok", Hashes: hx(next.SHA256), Noise: nx(noiseNext), Data: hex.EncodeToString([]byte("app data"))},
 		{Name: "sub-second times", Statement: hex.EncodeToString(sign(id, nil, fine)), Route: route, Now: at(2 * time.Second), Want: "ok", Hashes: hx(fine.SHA256)},
 		{Name: "sub-second times, a moment early", Statement: hex.EncodeToString(sign(id, nil, fine)), Route: route, Now: at(time.Second), Want: "no-valid-leaf"},
+		{Name: "a Noise key valid for two weeks", Statement: hex.EncodeToString(signNoise(id, nil, []pin.NoiseKey{noiseLong}, current)), Route: route, Now: at(day), Want: "ok", Hashes: hx(current.SHA256)},
 		{Name: "every leaf expired", Statement: hex.EncodeToString(good), Route: route, Now: at(21 * day), Want: "no-valid-leaf"},
 		{Name: "not yet valid", Statement: hex.EncodeToString(good), Route: route, Now: at(-day), Want: "no-valid-leaf"},
 		{Name: "a leaf valid for two weeks", Statement: hex.EncodeToString(sign(id, nil, long)), Route: route, Now: at(day), Want: "no-valid-leaf"},
@@ -148,6 +163,13 @@ func TestVectors(t *testing.T) {
 					t.Fatalf("hashes = %v, want %v", hashes, v.Hashes)
 				}
 			}
+			var noise []string
+			for _, n := range st.NoiseKeys {
+				noise = append(noise, hex.EncodeToString(n.Key[:]))
+			}
+			if strings.Join(noise, ",") != strings.Join(v.Noise, ",") {
+				t.Fatalf("noise = %v, want %v", noise, v.Noise)
+			}
 			if hex.EncodeToString(st.Data) != v.Data {
 				t.Fatalf("data = %x, want %s", st.Data, v.Data)
 			}
@@ -174,16 +196,23 @@ func TestVectorsAreCurrent(t *testing.T) {
 func TestSignBounds(t *testing.T) {
 	id := key(1)
 	l := pin.Leaf{NotBefore: time.Unix(0, 0), NotAfter: time.Unix(1, 0)}
-	if _, err := pin.Sign(id, nil, nil); err == nil {
+	if _, err := pin.Sign(id, pin.Statement{}); err == nil {
 		t.Error("signed no leaves")
 	}
-	if _, err := pin.Sign(id, []pin.Leaf{l, l, l, l, l}, nil); err == nil {
+	if _, err := pin.Sign(id, pin.Statement{Leaves: []pin.Leaf{l, l, l, l, l}}); err == nil {
 		t.Error("signed five leaves")
 	}
-	if _, err := pin.Sign(id, []pin.Leaf{l}, make([]byte, pin.MaxData+1)); err == nil {
+	if _, err := pin.Sign(id, pin.Statement{Leaves: []pin.Leaf{l}, Data: make([]byte, pin.MaxData+1)}); err == nil {
 		t.Error("signed oversize data")
 	}
-	b, err := pin.Sign(id, []pin.Leaf{l, l, l, l}, make([]byte, pin.MaxData))
+	n := pin.NoiseKey{NotBefore: l.NotBefore, NotAfter: l.NotAfter}
+	if _, err := pin.Sign(id, pin.Statement{Leaves: []pin.Leaf{l}, NoiseKeys: []pin.NoiseKey{n, n, n, n, n}}); err == nil {
+		t.Error("signed five Noise keys")
+	}
+	if _, err := pin.Sign(id, pin.Statement{Key: key(2).Public().(ed25519.PublicKey), Leaves: []pin.Leaf{l}}); err == nil {
+		t.Error("signed a statement naming another key")
+	}
+	b, err := pin.Sign(id, pin.Statement{Leaves: []pin.Leaf{l, l, l, l}, NoiseKeys: []pin.NoiseKey{n, n, n, n}, Data: make([]byte, pin.MaxData)})
 	if err != nil || len(b) > pin.MaxStatement {
 		t.Fatalf("the largest statement: %d bytes, %v", len(b), err)
 	}
@@ -192,7 +221,11 @@ func TestSignBounds(t *testing.T) {
 func FuzzOpen(f *testing.F) {
 	id := key(1)
 	route := pin.RouteID(id.Public().(ed25519.PublicKey))
-	good, _ := pin.Sign(id, []pin.Leaf{{NotBefore: time.Unix(0, 0), NotAfter: time.Unix(1, 0)}}, []byte("x"))
+	good, _ := pin.Sign(id, pin.Statement{
+		Leaves:    []pin.Leaf{{NotBefore: time.Unix(0, 0), NotAfter: time.Unix(1, 0)}},
+		NoiseKeys: []pin.NoiseKey{{NotBefore: time.Unix(0, 0), NotAfter: time.Unix(1, 0)}},
+		Data:      []byte("x"),
+	})
 	f.Add(good)
 	f.Add([]byte{0x82})
 	f.Fuzz(func(t *testing.T, b []byte) {
