@@ -18,6 +18,11 @@ type HTTPSOptions struct {
 	Admission *Admission
 	// NativeHandoff serves short-lived route handoffs between native peers.
 	NativeHandoff bool
+	// DisablePerSourceLimits lifts the limits on what one source (an IPv4 address
+	// or IPv6 /64) may ask of the relay: attempts per minute, tickets
+	// waiting, statement reads, sessions and pending Initials. The relay-wide limits stay.
+	// It is for a load test from a few machines, never a public relay.
+	DisablePerSourceLimits bool
 }
 
 // ServeHTTPS runs the QUIC relay and the selected HTTPS services with one
@@ -34,7 +39,7 @@ func ServeHTTPS(ctx context.Context, public *net.UDPConn, control net.PacketConn
 			return err
 		}
 	}
-	return serve(ctx, public, control, domain, cert, https, i, options.NativeHandoff)
+	return serve(ctx, public, control, domain, cert, https, i, options)
 }
 
 func httpsHandler(r *router, native bool) (http.Handler, error) {

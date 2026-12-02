@@ -172,6 +172,8 @@ Built-in bounds in `pkg/relay` and `pkg/connector/protocol`:
 | Statement reads | 120 per minute per IPv4 address or IPv6 `/64` across 4,096 buckets | Limits HTTPS statement load per source |
 | Ticket requests with a pass | Body at most 512 bytes; 10 per minute per client key, 4,096 client keys and 1,024 for one route's passes or one origin's clearances; each signed time taken once, within 2 minutes | Bounds challenge-free admission per pass and replay of a captured request |
 
+`vagus relay -disable-per-source-limits` lifts every limit in this table that applies per IPv4 address or IPv6 `/64`, and keeps the relay-wide ones. It exists for [load tests](performance.md#measure-a-relay-vm) from a few machines: a public relay never runs with it.
+
 **Residual risk:** Pending and active route tables are shared across all routes, so distributed spoofed Initial floods can exhaust table capacity. Apply UDP rate limiting at the network edge on public relays.
 
 ### 5. Stolen identity key

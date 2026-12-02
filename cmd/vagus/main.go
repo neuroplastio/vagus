@@ -87,6 +87,7 @@ func runRelay(ctx context.Context, args []string) error {
 	origins := f.String("allow-origins", "", "comma-separated exact page origins")
 	rate := f.Int("admission-rate", 0, "attempts per minute per IPv4 address or IPv6 /64 (default 30)")
 	secretFile := f.String("turnstile-secret-file", "", "require a Turnstile challenge using this secret file")
+	unlimited := f.Bool("disable-per-source-limits", false, "lift the limits on each source address, for a load test from a few machines; never on a public relay")
 	debug := f.Bool("debug", false, "log at debug level: Initials dropped for want of an admission ticket, failed connector admissions, dropped return datagrams")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -121,7 +122,13 @@ func runRelay(ctx context.Context, args []string) error {
 		}
 		*https = *admission
 	}
-	options := relay.HTTPSOptions{NativeHandoff: *native}
+	options := relay.HTTPSOptions{NativeHandoff: *native, DisablePerSourceLimits: *unlimited}
+	if *unlimited {
+		if *https == "" {
+			return errors.New("-disable-per-source-limits requires -https or -admission")
+		}
+		slog.Warn("no limits on any one source: this relay is for a load test only")
+	}
 	if *origins != "" {
 		options.Admission = &relay.Admission{Origins: strings.Split(*origins, ","), AttemptsPerMinute: *rate}
 		if *secretFile != "" {

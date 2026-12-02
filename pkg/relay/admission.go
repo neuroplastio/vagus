@@ -110,6 +110,8 @@ type issuer struct {
 // attempts a minute, in a table of at most maxRateBuckets sources.
 type limiter struct {
 	perMinute int
+	// unlimited allows every attempt and keeps no table.
+	unlimited bool
 	rates     map[netip.Prefix]*window
 	rateOrder *list.List
 	ipv6Alloc map[netip.Prefix]int
@@ -223,6 +225,9 @@ func (i *limiter) evictRate(now time.Time) {
 }
 
 func (i *limiter) allowAttempt(ip netip.Addr, now time.Time) bool {
+	if i.unlimited {
+		return true
+	}
 	key := sourceBucket(ip)
 	if w, exists := i.rates[key]; exists {
 		i.rateOrder.MoveToFront(w.elem)
@@ -488,7 +493,7 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case r.endpoints[id] != target:
 		status = http.StatusNotFound
-	case len(i.tickets) >= 4096 || i.waiting[ip] >= 8:
+	case len(i.tickets) >= 4096 || (!r.unlimitedSources && i.waiting[ip] >= 8):
 		status = http.StatusTooManyRequests
 	default:
 		i.tickets[label] = ticket{ip: ip, endpoint: target, expires: time.Now().Add(30 * time.Second)}

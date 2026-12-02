@@ -101,7 +101,7 @@ func (r *router) serveSession(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case target == nil || !target.sessions:
 		status = http.StatusNotFound
-	case r.sessions >= maxSessions || r.sessionsBy[source] >= maxSessionsPerSource || target.carried >= protocol.MaxSessions:
+	case r.sessions >= maxSessions || (!r.unlimitedSources && r.sessionsBy[source] >= maxSessionsPerSource) || target.carried >= protocol.MaxSessions:
 		status = http.StatusTooManyRequests
 	default:
 		r.sessions++

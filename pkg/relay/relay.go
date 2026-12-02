@@ -94,20 +94,24 @@ func (o *opening) release() {
 }
 
 type router struct {
-	issuer          *issuer
-	statementRate   limiter
-	sessionRate     limiter
-	sessions        int
-	sessionsBy      map[netip.Prefix]int
-	mu              sync.RWMutex
-	endpoints       map[string]*connector
-	byPeer          map[netip.AddrPort]*route
-	byID            map[uint32]*route
-	pending         map[netip.AddrPort]*opening
-	pendingBySource map[netip.Prefix]int
-	next            uint32
-	udp             *net.UDPConn
-	suffix          string
+	issuer        *issuer
+	statementRate limiter
+	sessionRate   limiter
+	sessions      int
+	sessionsBy    map[netip.Prefix]int
+	// unlimitedSources lifts every limit on one source (an IPv4 address or
+	// IPv6 /64), for a load test from a few addresses; the relay-wide
+	// limits stay.
+	unlimitedSources bool
+	mu               sync.RWMutex
+	endpoints        map[string]*connector
+	byPeer           map[netip.AddrPort]*route
+	byID             map[uint32]*route
+	pending          map[netip.AddrPort]*opening
+	pendingBySource  map[netip.Prefix]int
+	next             uint32
+	udp              *net.UDPConn
+	suffix           string
 
 	// unticketed counts the Initials admitted mode dropped for want of a
 	// ticket since the last report; unticketedNext is when the next report
@@ -164,10 +168,10 @@ func (r *router) deletePending(addr netip.AddrPort) {
 // Serve routes public QUIC v1 and v2 datagrams to authenticated endpoints under domain.
 // The caller owns both UDP sockets and supplies the held link's TLS certificate.
 func Serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketConn, domain string, certificate tls.Certificate) error {
-	return serve(ctx, public, controlSocket, domain, certificate, nil, nil, false)
+	return serve(ctx, public, controlSocket, domain, certificate, nil, nil, HTTPSOptions{})
 }
 
-func serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketConn, domain string, certificate tls.Certificate, https net.Listener, admission *issuer, nativeHandoff bool) error {
+func serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketConn, domain string, certificate tls.Certificate, https net.Listener, admission *issuer, options HTTPSOptions) error {
 	suffix := strings.ToLower(strings.TrimSuffix(domain, "."))
 	if suffix == "" || strings.ContainsAny(suffix, ":/* ") {
 		return fmt.Errorf("invalid routing domain %q", domain)
@@ -177,6 +181,14 @@ func serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketCon
 		return err
 	}
 	r := &router{issuer: admission, endpoints: make(map[string]*connector), byPeer: make(map[netip.AddrPort]*route), byID: make(map[uint32]*route), pending: make(map[netip.AddrPort]*opening), pendingBySource: make(map[netip.Prefix]int), udp: public, suffix: "." + suffix, statementRate: newLimiter(statementsPerMinute), sessionRate: newLimiter(sessionsPerMinute), sessionsBy: map[netip.Prefix]int{}}
+	if options.DisablePerSourceLimits {
+		r.unlimitedSources = true
+		r.statementRate.unlimited = true
+		r.sessionRate.unlimited = true
+		if admission != nil {
+			admission.unlimited = true
+		}
+	}
 	ctx, cancel := context.WithCancelCause(ctx)
 	var wg sync.WaitGroup
 	defer func() {
@@ -185,7 +197,7 @@ func serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketCon
 		wg.Wait()
 	}()
 	if https != nil {
-		handler, err := httpsHandler(r, nativeHandoff)
+		handler, err := httpsHandler(r, options.NativeHandoff)
 		if err != nil {
 			return err
 		}
@@ -459,7 +471,7 @@ func (r *router) selectRoute(addr netip.AddrPort, b []byte) (*route, [][]byte) {
 			}
 			if host == "" {
 				bucket := sourceBucket(ip)
-				if len(r.pending) >= maxPending || r.pendingBySource[bucket] >= maxPendingPerSource {
+				if len(r.pending) >= maxPending || (!r.unlimitedSources && r.pendingBySource[bucket] >= maxPendingPerSource) {
 					active.release()
 					return nil, nil
 				}

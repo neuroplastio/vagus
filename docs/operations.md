@@ -109,6 +109,7 @@ Runs the public QUIC v1/v2 SNI router and the connector control listener.
 | `-admission` | *(disabled)* | HTTPS TCP listen address for browser admission (requires `-allow-origins`; cannot be combined with `-https`) |
 | `-allow-origins` | *(disabled)* | Comma-separated exact page origins allowed to request admission tickets |
 | `-admission-rate` | `0` *(default 30)* | Admission attempts per minute per IPv4 address or IPv6 `/64` |
+| `-disable-per-source-limits` | `false` | Lift every per-source limit (attempts per minute, waiting tickets, statement reads, sessions, pending Initials) and keep the relay-wide ones, for a [load test](performance.md#measure-a-relay-vm) from a few machines. Requires `-https` or `-admission`. Never on a public relay |
 | `-turnstile-secret-file` | *(optional)* | Path to Cloudflare Turnstile secret file requiring challenge verification |
 | `-debug` | `false` | Log debug events: counts of Initials dropped for missing admission tickets (at most once per 10 seconds), failed connector admissions, and dropped return datagrams |
 

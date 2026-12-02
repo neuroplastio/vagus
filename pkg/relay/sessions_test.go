@@ -288,3 +288,43 @@ func TestSessionLimits(t *testing.T) {
 		t.Fatalf("an oversize message: %v", err)
 	}
 }
+
+// With DisablePerSourceLimits one address may hold more sessions, and wait for
+// more tickets, than any source otherwise may, in more attempts than a
+// minute's allowance.
+func TestDisablePerSourceLimits(t *testing.T) {
+	t.Parallel()
+	const origin = "https://app.example"
+	got := make(chan [2]string, 128)
+	r := startSessions(t, relay.HTTPSOptions{Admission: &relay.Admission{Origins: []string{origin}}, DisablePerSourceLimits: true}, got)
+	var held []*websocket.Conn
+	defer func() {
+		for _, ws := range held {
+			_ = ws.CloseNow()
+		}
+	}()
+	labels := make([]string, 0, 40)
+	for range 40 {
+		req, _ := http.NewRequestWithContext(r.ctx, http.MethodPost, "https://"+r.https+"/v1/routes/"+r.route, nil)
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Sec-Fetch-Mode", "cors")
+		req.Header.Set("Sec-Fetch-Dest", "empty")
+		res, err := r.client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, _ := io.ReadAll(res.Body)
+		_ = res.Body.Close()
+		if res.StatusCode != http.StatusCreated {
+			t.Fatalf("ticket %d: %d", len(labels), res.StatusCode)
+		}
+		labels = append(labels, string(b))
+	}
+	for _, label := range labels {
+		ws, res, err := websocket.Dial(r.ctx, "wss://"+r.https+relay.SessionPath+label, &websocket.DialOptions{HTTPClient: r.client, HTTPHeader: http.Header{"Origin": {origin}}})
+		if err != nil {
+			t.Fatalf("session %d: %v %v", len(held), res, err)
+		}
+		held = append(held, ws)
+	}
+}
