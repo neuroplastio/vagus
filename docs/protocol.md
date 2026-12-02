@@ -40,7 +40,7 @@ a message names no type. Unknown fields are skipped.
 | challenge | relay | `nonce`: 32 random bytes (`bin`) |
 | proof | connector | `signature`: the 64-byte Ed25519 signature (`bin`) |
 | admitted | relay | none (an empty map) |
-| details | connector | `body`: 1 to 4,096 bytes (`bin`) |
+| statement | connector | `statement`: the route's signed statement, 1 to 4,096 bytes (`bin`) |
 | stored | relay | none |
 
 Admission runs on the first bidirectional stream the connector opens, under a
@@ -81,12 +81,24 @@ Details of each step:
 4. **proof:** The connector signs the transcript with pure Ed25519 (`crypto.Hash(0)`).
 5. **admitted:** The relay verifies the signature, derives `RouteID(key)` and registers the endpoint. If another connector holds that route ID, it closes the connection with application error 2 instead; if it holds as many endpoints as it serves, with error 3. `endpoint.Dial` returns `ErrRouteHeld` and `ErrRelayFull` for them.
 
-### Endpoint details
+### Statements
 
-An admitted connector can publish details for browsers (see
-[browser admission](admission.md#endpoint-details)). Each publish opens a
-bidirectional stream of its own, sends details, and waits for stored. The
-relay keeps the latest details until the link ends.
+An admitted connector publishes its route's statement (package `pin`; see
+[Security](security.md#pinning-the-route-id-authenticates-the-service)). Each
+publish opens a bidirectional stream of its own, sends statement, and waits
+for stored. The relay checks that the route's key signed it: if not, it
+resets the stream with stream error 1 instead of storing it, and `Publish`
+returns `ErrStatementRefused`. The relay keeps the latest statement until the
+link ends, and serves it at `GET /v1/statements/<route-id>` on its HTTPS
+listener.
+
+A statement is a MessagePack map `{statement, signature}`: `statement` is
+the encoded map `{key, leaves, data}` (`key` the 32-byte identity key,
+`leaves` at most four maps `{sha256, not_before, not_after}` with MessagePack
+timestamps, `data` at most 2,048 bytes), and `signature` is the identity
+key's Ed25519 signature over `"vagus statement v1\x00"` followed by those
+bytes. A reader checks the signature over the bytes as they came, before it
+decodes them.
 
 ### Round-trip probe
 

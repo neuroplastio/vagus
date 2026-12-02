@@ -53,7 +53,7 @@ Compose pulls the published image. Set `VAGUS_IMAGE` to pin a version, or run
 
 Issue the control certificate for the DNS name connectors dial. Grant the container UID read access to each mounted key (taking user namespace mappings into account for rootless engines). Mount the individual files read-only. For local testing, `vagus bootstrap` makes a localhost certificate.
 
-The example maps host UDP 443 to container UDP 19452 for clients, and host UDP 19451 to container UDP 19451 for connectors. Override `PUBLIC_PORT` and `CONTROL_PORT` if needed. For [browser admission](admission.md), set `ADMISSION_ORIGINS` and uncomment the HTTPS port mapping in the same file. A relay behind NAT needs port forwarding and wildcard DNS. A connector needs outbound UDP only.
+The example maps host UDP 443 to container UDP 19452 for clients, and host UDP 19451 to container UDP 19451 for connectors. Override `PUBLIC_PORT` and `CONTROL_PORT` if needed. Host TCP 443 maps to container TCP 19453, the HTTPS listener that serves each route's statement; for [browser admission](admission.md), set `ADMISSION_ORIGINS` as well. The connector keeps the app's pinned leaf in the `leaves` volume: mount it read-only in the app's container, run the app in group 65532, and serve `cert.pem` and `key.pem` from it. A relay behind NAT needs port forwarding and wildcard DNS. A connector needs outbound UDP only.
 
 To run the optional connector on the backend host, place its service on the same Compose network as the app, or set `BACKEND_ADDRESS` to a routable UDP address. The app must listen on that interface. The example uses the system trust store for the relay control certificate. For a private CA, mount the CA file and add `-ca=/path/to/ca.pem` to the connector command. Selecting the connector starts just that service:
 
@@ -88,7 +88,7 @@ Keep the two certificate roles separate (see [Security and threat model](securit
 - **Endpoint identity (`-identity`):** An Ed25519 private key in PKCS#8 `PRIVATE KEY` PEM format generated once via `vagus keygen -out /path/to/endpoint.pem` (mode `0600`).
   - Back up this file if you need a stable `<route-id>.<domain>` hostname; the DNS label is derived directly from the public key.
   - Protect it as a secret: anyone holding the private key can claim that route ID on any relay once the legitimate connector disconnects.
-- **Backend application certificate:** Managed entirely by your backend QUIC service. Clients validate it end-to-end against `<route-id>.<domain>` (or a WebTransport certificate hash).
+- **The service's certificate (`-leaf-dir`):** `vagus connect -leaf-dir DIR` keeps the service's leaves, signed by the identity key, and writes the one to present as `DIR/cert.pem` and `DIR/key.pem` (mode `0640`, for a service in the connector's group). Clients pin it to the route ID; see [Security](security.md#pinning-the-route-id-authenticates-the-service). `DIR/keyring.msgp` (`0600`) holds every leaf's key: protect it like the identity.
 
 ## CLI reference
 
@@ -105,7 +105,7 @@ Starts the public QUIC v1/v2 SNI router and the control listener for connectors.
 | `-domain` | *(required)* | Routing DNS suffix without a port |
 | `-cert` | *(required)* | Control TLS certificate PEM (also serves `-admission` HTTPS when enabled) |
 | `-key` | *(required)* | Control TLS private key PEM |
-| `-https` | *(disabled)* | Shared HTTPS TCP listener for browser admission, native handoff, or both |
+| `-https` | *(disabled)* | HTTPS TCP listener: each route's statement at `/v1/statements/<route-id>`, plus browser admission and native handoff when enabled |
 | `-native-handoff` | `false` | Enable the [native handoff handler](native-handoff.md) on the HTTPS listener |
 | `-admission` | *(disabled)* | HTTPS TCP listen address for browser-only route admission (requires `-allow-origins`) |
 | `-allow-origins` | *(disabled)* | Comma-separated exact page origins allowed to request admission tickets |
@@ -123,6 +123,7 @@ Dials the relay control port (15-second dial timeout), completes Ed25519 admissi
 | `-backend` | *(required)* | Concrete local QUIC backend UDP `host:port` (non-unspecified IP and non-zero port) |
 | `-ca` | *(system roots)* | Custom PEM root certificate replacing system roots for control TLS verification |
 | `-mode` | `stream` | Tunnel framing mode: `stream` or `datagram` |
+| `-leaf-dir` | *(none: warns)* | Keep the service's pinned TLS leaves here, write `cert.pem` and `key.pem` for the backend, rotate them hourly and publish their statement. Without it, clients can't pin the route and must trust the relay's operator |
 
 ### `vagus keygen`
 

@@ -1,31 +1,118 @@
 # Security and threat model
 
-This document defines the trust boundaries, cryptographic controls, threat model, and residual risks of `vagus`.
+This document defines the trust boundaries, cryptographic controls, threat
+model and residual risks of vagus. Report a vulnerability to
+[security@neuroplast.io](mailto:security@neuroplast.io), privately, before
+anything public.
 
-[Browser route admission](admission.md) adds relay-configured origin checks, temporary hostnames, source limits and optional Turnstile verification.
+[Browser route admission](admission.md) adds origin checks, temporary
+hostnames, source limits and optional Turnstile verification on top of what
+follows.
 
 ## Security goals and non-goals
 
-`vagus` is designed to expose a private or NATed QUIC v1 or v2 service through a public UDP relay with three core properties:
+vagus exposes a private or NATed QUIC v1 or v2 service through a public UDP
+relay, with four properties:
 
-1. **End-to-end application confidentiality and authenticity:** Application TLS terminates strictly at the backend service. The relay never holds the backend's TLS private key and cannot decrypt application payloads.
-2. **Cryptographic route ownership:** An endpoint's public hostname (`<route-id>.<domain>`) is derived from its Ed25519 public key and claimed via a channel-bound challenge-response proof.
-3. **Strict backend blast-radius isolation:** `vagus connect` forwards traffic only to a single, operator-configured UDP address (`-backend`). The relay cannot instruct a connector to reach arbitrary internal hosts or ports.
+1. **The route ID is the pin.** A service's name, `<route-id>.<domain>`, is
+   the hash of its Ed25519 identity key. That key signs the service's TLS
+   certificates, so a client that knows only the name can tell the service
+   from anyone else, the relay's operator included. vagus's clients check
+   this by default.
+2. **End-to-end application TLS.** Application TLS ends at the service. The
+   relay never holds the service's TLS keys and can't decrypt its traffic.
+   For a client that checks the pin, the relay can't pose as the service
+   either.
+3. **Route ownership.** A connector claims a name only by proving it holds the
+   key the name derives from, in a proof bound to its own TLS session.
+4. **Backend isolation.** `vagus connect` forwards traffic to one UDP address
+   its operator configured (`-backend`). The relay can't make it reach any
+   other host or port.
 
-**Explicit non-goals:**
+Properties 1 and 2 hold only for clients that pin. A client that opts out (see
+[Opting out](#opting-out-trusting-the-relays-operator)) trusts the relay's
+operator, as any client of a TLS service under someone else's domain does.
 
-- **Metadata privacy / traffic-analysis resistance:** The relay observes SNI hostnames, IP addresses, UDP ports, packet sizes, and timing.
-- **Application authorization or pairing:** Client authentication, browser pairing, URL routing, and certificate distribution or WebTransport hash pinning belong to the backend application.
-- **Relay-side endpoint allowlisting:** `vagus relay` verifies that a connector owns the Ed25519 key for the route ID it claims, not whether that key is authorized to use the relay.
+**Non-goals:**
+
+- **Metadata privacy.** The relay sees server names, IP addresses, ports,
+  packet sizes and timing.
+- **Application authorization.** Who may use a service, and pairing, belong to
+  the service. A route ID is not a secret: it appears in plaintext SNI and
+  DNS.
+- **Relay-side allowlisting.** The relay checks that a connector owns the key
+  for the name it claims, not whether that key may use the relay.
+
+## Pinning: the route ID authenticates the service
+
+The service's identity key vouches for its TLS certificates in two ways
+(package [`pin`](../pkg/pin) and [`pin/pintls`](../pkg/pin/pintls)):
+
+- **The statement.** The identity key signs the SHA-256 hashes and validity
+  windows of the service's current and next leaf certificates (at most four),
+  with up to 2 KiB of the application's own data. The connector publishes it
+  to the relay, which serves it at `GET /v1/statements/<route-id>` on its
+  HTTPS listener. Because the statement proves itself, it doesn't matter who
+  delivers it: the relay, the application's own server, or an invitation. A
+  browser checks the signature and that the key hashes to the route ID, and
+  then pins the hashes it lists through WebTransport's
+  `serverCertificateHashes`.
+- **The leaf extension.** Each leaf carries the identity key's signature over
+  the leaf's public key, in a non-critical extension (OID
+  `2.25.1466905015`). A native client checks it during the handshake with
+  `pintls.ClientConfig(routeID, …)` and needs no statement.
+
+Both signatures use their own context string (`vagus statement v1`,
+`vagus leaf v1`), so neither can stand in for the other or for an admission
+proof.
+
+Leaves are ECDSA P-256 and self-signed, and each is valid for 13 days, under
+the 14 days browsers accept for a pinned certificate. The connector's keyring
+(`vagus connect -leaf-dir`, or `pintls.Keyring` in a Go service) makes the
+next leaf when the newest has under 6 days left and lists it in the statement
+from then on. It serves a new leaf only when the old one has under a day
+left, so a statement lists a leaf for days before any client meets it. A
+statement fetched once stays good until its leaves expire, so a browser that
+was away for two weeks needs a fresh statement.
+
+**What a check refuses, by name:** no statement for the route
+(`no-statement`), a statement or leaf another key signed (`wrong-route`), no
+leaf valid now or one valid for 14 days or more (`no-valid-leaf`), and bytes
+that aren't a statement (`malformed`). The browser client also refuses when
+the browser has no WebTransport (`no-webtransport`), or, in JavaScript, no
+Ed25519 in WebCrypto (`no-ed25519`). The Go and JavaScript checks run the same
+test vectors (`pkg/pin/testdata/vectors.json`).
+
+**A statement carries no freshness of its own.** A relay can serve an older
+statement the service signed. Its leaves are the service's own, and the
+relay has none of their keys, so that only denies service, unless a listed
+leaf's private key has leaked: then for at most that leaf's remaining
+lifetime. An application that needs freshness signs a sequence or an expiry
+into the statement's data.
+
+**The page is trusted.** In a browser, the check runs in the page's own code.
+Whoever serves the page decides what it checks, so pinning protects a page
+from the relay, not from its own origin. Serve the page from an origin you
+trust, which is not the relay unless you run the relay.
+
+### Opting out: trusting the relay's operator
+
+A client opts out of pinning when it checks the service against browser or
+system PKI instead: `trustRelayOperator: true` in the browser client, or a
+native client that verifies a CA-issued certificate for
+`<route-id>.<domain>`. Whoever controls DNS for the relay's domain, which is
+the relay's operator, can obtain a CA certificate for any name under it and
+answer in the service's place. That is what opting out gives up. When you run
+the relay yourself, the operator is you.
 
 ## Trust boundaries and TLS separation
 
-`vagus` maintains two independent TLS 1.3 connections with separate certificates and trust roots:
+vagus keeps two independent TLS 1.3 connections with separate keys:
 
 ```mermaid
 flowchart LR
     subgraph ClientSide["Client"]
-        c_app["Application TLS 1.3<br/>verifies backend cert<br/>or WebTransport hash"]
+        c_app["Application TLS 1.3<br/>pins the route's leaf"]
     end
 
     subgraph RelaySide["vagus relay"]
@@ -39,7 +126,7 @@ flowchart LR
     end
 
     subgraph BackendSide["Backend service"]
-        b_app["Application TLS 1.3<br/>holds service private key"]
+        b_app["Application TLS 1.3<br/>holds the leaf's key"]
     end
 
     c_app -- "End-to-end QUIC<br/>(untouched UDP)" --> r_pub
@@ -49,118 +136,215 @@ flowchart LR
     e_udp -- "Local UDP" --> b_app
 ```
 
-| Property | Application TLS (client ↔ backend) | Control TLS (connector ↔ relay) |
+| Property | Application TLS (client ↔ service) | Control TLS (connector ↔ relay) |
 | --- | --- | --- |
-| Termination points | Client and backend QUIC service | `vagus connect` and `vagus relay` |
-| Minimum TLS version | Controlled by client and backend | TLS 1.3 (`tls.VersionTLS13`) |
-| ALPN | Controlled by application (e.g. `h3`) | `vagus/1` |
-| Server authentication | Backend certificate or WebTransport leaf hash | Relay `-cert` / `-key`, verified via system roots or `-ca` |
-| Client / endpoint authentication | Controlled by application | Ed25519 challenge-response bound to TLS exporter |
+| Ends at | The client and the service | `vagus connect` and `vagus relay` |
+| Minimum version | TLS 1.3 when pinned | TLS 1.3 |
+| ALPN | The application's (such as `h3`) | `vagus/1` |
+| Server authentication | The leaf, pinned to the route ID | The relay's certificate, against system roots or `-ca` |
+| Client authentication | The application's | Ed25519 proof bound to a TLS exporter |
 
-## Cryptographic controls and key material
+## Keys and credentials
 
-| Key / credential | Where it lives | Protection and role |
+| Key | Where it lives | Role |
 | --- | --- | --- |
-| Backend TLS private key | Backend service only | Authenticates the service to clients and protects inner QUIC payloads end-to-end. Never shared with `relay` or `connect`. |
-| Endpoint Ed25519 identity (`endpoint.pem`) | Connector host (`0600` PKCS#8 PEM; `bootstrap` dir `0700`) | Derives `<route-id>` as lowercase unpadded base32 of `SHA-256(pubKey)`. Proves route ownership during admission without a central registry. |
-| Relay control TLS key (`control.key` / `control.pem`) | Relay host | Authenticates `-control` to connectors over TLS 1.3 (`ALPN: vagus/1`). Connectors verify against system roots or `-ca`. |
+| Identity key (`endpoint.pem`) | The connector's host (`0600`) | Its SHA-256 is the route ID. It proves the route to the relay and signs the statement and every leaf. |
+| Leaf keys (`-leaf-dir`: `key.pem`, `keyring.msgp`) | The connector's host (`0600`) | ECDSA P-256 keys of the service's current and next leaves. The service presents the current one. |
+| The relay's TLS key | The relay's host | Authenticates `-control` to connectors and the HTTPS listener to browsers, for the relay's own hostnames only. |
+| The relay's ACME account key | The relay's host, if it uses ACME | Obtains and revokes the relay's certificate. |
+| Turnstile secret | The relay's host, if admission uses Turnstile | Verifies browsers' challenge tokens with Cloudflare. |
 
 ### Channel-bound admission
 
-During admission (`pkg/endpoint/protocol`), the relay sends a fresh 32-byte random nonce from `crypto/rand`. Both sides derive a 32-byte transcript via TLS 1.3 `ExportKeyingMaterial` with label `"EXPORTER-vagus-admission-" + mode` (`stream` or `datagram`) and context `nonce`. The connector signs this transcript with Ed25519.
+During admission (`pkg/endpoint/protocol`), the relay sends a fresh 32-byte
+nonce. Both sides derive a 32-byte transcript from their TLS session with
+`ExportKeyingMaterial`, label `"EXPORTER-vagus-admission-" + mode` (`stream`
+or `datagram`) and the nonce as context, and the connector signs it with its
+identity key ([`link.go`](../pkg/endpoint/protocol/link.go): `challenge`,
+`Prove`, `Admit`). Binding the proof to the session, the nonce and the
+framing mode prevents:
 
-Binding the proof to the active TLS session, nonce, and framing mode prevents:
+- replaying a captured proof on a new connection;
+- forwarding a proof from a connection with an impostor to the real relay,
+  since the two sessions export different transcripts;
+- switching the framing mode in transit.
 
-- Replaying a captured proof on a new connection
-- Forwarding an endpoint's proof across a MitM relay connection
-- Downgrading or switching the framing mode (`stream` vs. `datagram`) in transit
-
-See [Protocol](protocol.md#control-connection-and-admission-vagus1) for the exact handshake sequence and wire encoding.
+See [Protocol](protocol.md#control-connection-and-admission-vagus1) for the
+exact sequence.
 
 ## Threat model
 
-### 1. Compromised or honest-but-curious relay
+### 1. A compromised or curious relay
 
-**Capabilities:** Full control over `vagus relay`, its control TLS key, and all UDP packets traversing `-public` and `-control`.
+**Capabilities:** full control of `vagus relay`, its keys, and every packet
+through `-public`, `-control` and its HTTPS listener.
 
-- **What the relay can observe:**
-  - Client SNI hostnames (`<route-id>.<domain>`), because QUIC Initial packets use the public salt specified for their version.
-  - Client and connector IP addresses and UDP ports.
-  - Packet sizes, counts, direction, and timing (traffic analysis).
-- **What the relay can disrupt:**
-  - Drop, delay, reorder, duplicate, or corrupt client or backend UDP datagrams (denial of service).
-  - Refuse admission or disconnect an endpoint.
-  - Attempt an active MitM or send fabricated UDP packets tagged with route IDs down an admitted control link to the connector's single fixed `-backend`.
-- **What the relay cannot do:**
-  - Read decrypted application traffic, HTTP/3 headers, or WebTransport payloads.
-  - Impersonate the backend service to clients that validate the backend certificate or WebTransport leaf hash.
-  - Pivot into the connector's private network beyond the single concrete UDP `-backend` configured by the operator.
-- **Residual risks:** Metadata exposure, availability dependence on the relay, and traffic amplification/flooding toward the single configured `-backend` (bounded by `MaxRoutes = 1,024` backend UDP sockets).
+- **It sees:** server names (`<route-id>.<domain>`), since a QUIC Initial is
+  protected only with public keys; client and connector addresses and ports;
+  packet sizes, counts, direction and timing; and each route's statement,
+  which is public.
+- **It can:** drop, delay, reorder, duplicate or corrupt datagrams; refuse
+  admission or disconnect a connector; withhold a statement or serve an older
+  one; send fabricated datagrams down a connector's link to its one
+  `-backend`.
+- **It can't,** for a client that pins: read application traffic, HTTP/3
+  headers or WebTransport payloads; pose as the service; or forge a
+  statement. It never reaches past the connector's `-backend`.
+- **For a client that opts out,** the operator can pose as the service, as
+  [above](#opting-out-trusting-the-relays-operator).
+- **Residual risks:** metadata, availability, and floods toward the
+  configured `-backend` (at most 1,024 client routes per connector).
 
-### 2. Passive or active network attacker
+### 2. A network attacker
 
-**Capabilities:** Sniffing, dropping, replaying, or modifying UDP packets on the client ↔ relay or connector ↔ relay path.
+**Capabilities:** reading, dropping, replaying or changing packets between a
+client and the relay, or a connector and the relay.
 
-- **Client ↔ relay path:**
-  - Passive observers can read the QUIC Initial SNI and traffic metadata, the same as any non-ECH QUIC connection. Inner payloads remain protected by application TLS 1.3.
-  - Active attackers injecting forged packets fail inner QUIC authentication, though spoofed UDP Initial packets from many source tuples can compete for the relay's pending-flight and route tables (see DoS below).
-- **Connector ↔ relay path:**
-  - Protected by TLS 1.3 (`ALPN: vagus/1`). Connectors verify the relay certificate against system roots or `-ca`, blocking passive decryption and active MitM on the control tunnel.
-  - Passing `-ca` replaces the system root pool for that connection with the provided PEM bundle.
+- **Client to relay:** observers read the server name and metadata, as for
+  any QUIC connection without Encrypted ClientHello. Forged packets fail the
+  inner QUIC's authentication. Spoofed Initials from many sources can compete
+  for the relay's tables (see 4).
+- **Connector to relay:** TLS 1.3. The connector checks the relay's
+  certificate against system roots, or only against `-ca` when given.
 
-### 3. Unauthorized endpoint connecting to `-control`
+### 3. An unauthorized connector
 
-**Capabilities:** Network reachability to the relay's `-control` UDP port with an attacker-generated Ed25519 key.
+**Capabilities:** reaching `-control` with a key of its own.
 
-- **Impact:** Because the relay does not enforce an endpoint allowlist, any reachable host can register its own derived `RouteID` and consume relay memory, bandwidth, and shared `MaxRoutes` capacity.
-- **What it cannot do:** Claim another service's `<route-id>.<domain>` without possessing that service's Ed25519 private key (SHA-256 preimage resistance).
-- **Mitigation:** If operating a private relay, restrict `-control` using host/network firewall rules or bind `-control` on a private interface/VPN.
+- **It can** claim its own route ID and use the relay's memory, bandwidth
+  and slots.
+- **It can't** claim another service's name without that service's identity
+  key.
+- **Mitigation:** for a private relay, allow `-control` from your connectors'
+  addresses only.
 
-### 4. Abusive public clients and denial of service
+### 4. Abusive clients and floods
 
-**Capabilities:** High-rate UDP traffic or spoofed QUIC Initial packets sent to `-public`.
+Bounds in `pkg/relay` and `pkg/endpoint/protocol`:
 
-Built-in bounds in `pkg/relay` and `pkg/endpoint/protocol` limit per-packet work and memory growth:
-
-| Surface | Bound in code | Effect |
+| Surface | Bound | Effect |
 | --- | --- | --- |
-| Registered endpoints | `1,024` concurrent endpoints | Caps control connections and memory on `-control` |
-| Unknown-peer packet filter | Requires a datagram of at least 1,200 bytes and the Initial header for v1 (`0xc0`) or v2 (`0xd0`) | Small or non-Initial junk packets are dropped before allocation or crypto |
-| Pending Initial handshakes | `128` concurrent peers (`4` per IPv4 / IPv6 `/64`), `3s` TTL | Caps memory spent reassembling incomplete flights and prevents single-IP port exhaustion |
-| Per-flight CRYPTO buffer | `8` packets, `16 KiB` data; only `PADDING`, `PING`, `CRYPTO` frames; conflicting overlaps rejected | Prevents unbounded buffering and CRYPTO overlap desynchronization |
-| Active routes (`MaxRoutes`) | `1,024` routes, `2m` idle expiry (`RouteLifetime`) | Caps route tables and per-client UDP sockets on `connect` |
-| Relay per-endpoint outbound queue | `128` packets, drop-on-full | Prevents one stalled connector from blocking the public socket for other endpoints |
-| Control messages | Per-field byte limits checked before allocation (at most 4 KiB), `10s` handshake deadline, `2` concurrent bidirectional streams, no unidirectional streams | Bounds pre-admission memory, stream count, and connection dwell time |
+| Connectors | 1,024 at once | Caps control connections |
+| Unknown peers | Only a datagram of at least 1,200 bytes with a v1 (`0xc0`) or v2 (`0xd0`) Initial header | Junk is dropped before allocation or crypto |
+| Pending Initials | 128 peers (4 per IPv4 address or IPv6 /64), 3 s each | Caps reassembly memory |
+| A flight's CRYPTO data | 8 packets, 16 KiB; `PADDING`, `PING` and `CRYPTO` frames only; conflicting overlaps refused | Bounds buffering |
+| Client routes | 1,024, dropped after 2 minutes idle | Caps the route table and the connector's sockets |
+| A connector's queue | 128 packets, dropped when full | One stalled connector can't block the others |
+| Control messages | Limits on every field before allocation (at most 4 KiB), a 10 s handshake deadline, 2 streams at once | Bounds pre-admission memory |
+| Statement reads | 120 a minute per IPv4 address or IPv6 /64, in a table of 4,096 sources | Bounds the HTTPS listener's work per source |
 
-**Residual risk:** Because the `128`-entry pending table and `1,024`-entry active route table are shared across all endpoints on a relay, a distributed or source-spoofed QUIC Initial flood against `-public` can exhaust slots and degrade availability for legitimate clients. Operators exposing a public relay should apply standard UDP rate limiting / DDoS mitigation at the network edge.
+**Residual risk:** the pending and route tables are shared, so a distributed
+or spoofed Initial flood can fill them. Rate-limit UDP at the network edge
+for a public relay.
 
-### 5. Compromised endpoint identity key (`endpoint.pem`)
+### 5. A stolen identity key
 
-**Capabilities:** Attacker obtains the Ed25519 private key file used by `vagus connect` or `endpoint.Dial`.
+**Capabilities:** the attacker holds a service's `endpoint.pem`.
 
-- **Impact:** While the legitimate connector remains connected, the relay rejects duplicate active registrations for the same `RouteID`. Once the legitimate connector disconnects, the attacker can claim `<route-id>.<domain>` and either drop traffic or route clients to an attacker-controlled server.
-- **Defense in depth:** Clients validating the backend's independent application TLS certificate (or WebTransport leaf hash) still reject an attacker's backend—preventing silent interception.
-- **Recovery:** Generate a new Ed25519 identity with `vagus keygen`, update the service hostname and application certificate, and retire the compromised key.
+- **Impact:** the key is the route. The attacker can sign leaves and
+  statements that every client accepts, and once the real connector is
+  offline (the relay refuses a second link for a held route), claim the name
+  and answer in the service's place. Pinning can't tell them apart.
+- **Recovery:** make a new identity (`vagus keygen`). It is a new route ID,
+  so a new name: clients learn it the way they learned the first one, such as
+  pairing again. Retire the old one.
+- **Prevention:** keep the key `0600`, on the service's host, and out of
+  backups you don't protect as well.
 
-### 6. Client source-tuple assumptions
+A stolen leaf key alone is worth much less: the attacker can pose as the
+service only to clients holding a statement that lists that leaf, and only
+until the leaf expires, in at most 13 days.
 
-Because return routing maps clients by UDP `IP:port`, an attacker sharing a NAT gateway cannot hijack another host's active route unless they can also receive UDP packets addressed to that exact external `IP:port`. Conversely, legitimate clients whose IP or port changes mid-connection (connection migration) lose their route until they reconnect with a new Initial handshake.
+### 6. Shared source addresses
 
-## Security checklist for operators and developers
+Return routing maps clients by UDP address and port. Another host behind the
+same NAT can't take over a client's route unless it can also receive packets
+sent to that exact address and port. A client whose address changes mid-
+connection loses its route until it opens a new connection.
 
-- **Keep certificates strictly separate:** Never reuse `vagus bootstrap` certificates outside localhost development, and never configure application clients to trust the relay's `control.pem`.
-- **Protect private keys:** Keep `endpoint.pem` and `control.key` readable only by their service user (`0600`). Ensure `.pem` and `.key` files are never committed to version control.
-- **Restrict `-control` for private relays:** Firewall `-control` to authorized connector hosts if you do not want arbitrary Ed25519 endpoints registering routes on your relay.
-- **Bind `-backend` narrowly:** Point `-backend` at loopback (`127.0.0.1:<port>`) or a tightly scoped local interface serving only the intended QUIC application.
-- **Authenticate clients at the application layer:** A relay hostname (`<route-id>.<domain>`) is not a secret—it appears in plaintext SNI and DNS queries. Always enforce application-level authentication and authorization inside your backend service.
-- **Validate backend identity strictly on clients:** Ensure QUIC, HTTP/3, and WebTransport clients verify the backend's certificate chain or pinned leaf hash against `<route-id>.<domain>`. When using WebTransport certificate pinning (`certificateHash` in `pkg/browser` or `web/client.mjs`), deliver the 32-byte SHA-256 leaf digest over a trusted out-of-band channel and rotate the leaf certificate within WebTransport's 14-day validity limit.
+### 7. The relay's host is lost
 
-## Native handoff
+Its VM, disk or state directory is gone.
 
-The optional handoff path is a public HTTPS service. Anyone with a native
-HTTP client can request an offer. The service receives the ticket on
-redemption and can correlate requests by address and time. The encrypted
-route stays in the invitation fragment. Anyone holding the full invitation
-can recover the route before expiry. The peers authenticate each other on
-their native connection. A native offer grants no browser relay bandwidth.
-See [native handoff](native-handoff.md) for lifetimes and origin selection.
+- **Nothing clients depend on lives there.** The binary is fetched again, the
+  certificate is issued again (by ACME, or your CA), and the Turnstile secret
+  comes from wherever you keep it.
+- **What lived only in memory** is gone with the process: client routes,
+  statements, admission tickets, and pending native handoff invitations
+  (their wrapping key is made per process).
+- **At once:** every connection through the relay drops, browser sessions
+  included. `vagus connect` exits when its link ends and its supervisor
+  restarts it; an embedded connector reconnects when its program redials
+  (`Endpoint.Done`).
+- **After the rebuild:** connectors claim the same route IDs, since a route
+  ID is the hash of the connector's key, and publish their statements again.
+  Names, pins and pairings are unchanged, and nobody pairs again. Pending
+  handoff invitations must be issued again.
+- **Unaffected:** native links the peers made directly, not through the
+  relay.
+- **Mitigation:** a second relay on another site that connectors can move
+  to, and a rebuild that runs without you (see
+  [Self-hosting](self-hosting.md#when-the-relays-host-is-lost)).
+
+### 8. The relay's credentials leak
+
+Its TLS key and certificate (for the relay's own hostnames only), its ACME
+account key and its Turnstile secret. No identity key, leaf key or user data
+is on the relay.
+
+- **With network position or control of DNS,** an attacker can pose as the
+  relay, to connectors and browsers alike. That gives them the operator's
+  powers in 1: metadata, dropping and delaying. A connector's admission proof
+  is bound to its session with the impostor, so the impostor can't pass it on
+  to the real relay to claim the connector's name there.
+- **Pinning clients stay end to end:** the impostor has no identity or leaf
+  key, so it can't pose as a service or forge a statement.
+- **Clients that opt out stay safe from the key alone,** as long as the
+  relay's certificate names only the relay's own hostnames. A wildcard for
+  the relay's domain would cover every service under it.
+- **The ACME account key** can revoke the relay's certificates: a denial of
+  service.
+- **The Turnstile secret** lets anyone verify tokens as the relay, not mint
+  them.
+- **Recovery:** revoke the certificate and issue a new one with a new key;
+  replace the ACME account; rotate the Turnstile secret. Nothing changes for
+  clients or connectors.
+- **Prevention:** never a wildcard on the relay's certificate. Restrict
+  issuance for the relay's hostnames with a CAA record naming your CA, with
+  `accounturi` bound to the relay's ACME account, and update it when you
+  replace the account. See
+  [Self-hosting](self-hosting.md#when-the-relays-credentials-leak).
+
+### 9. A fake handoff service
+
+[Native handoff](native-handoff.md) seals a route in the invitation's
+fragment, under a key the handoff service releases to whoever presents the
+invitation's ticket. The service sees the ticket, never the sealed route.
+
+- An impostor of the service learns no route from the requests it sees.
+- Given a wrong key, the recipient's decryption fails (`invalid sealed
+  route`), so an impostor can't substitute a route.
+- An impostor that answered the issuer's offer chose that invitation's key.
+  It still never sees the sealed route, but if the invitation URL later
+  reaches it, it can open the route after the five-minute expiry the real
+  service would have enforced.
+- The peers authenticate each other on their own connection; the handoff only
+  tells them where to dial.
+
+## Checklist
+
+- **Pin.** Run connectors with `-leaf-dir` (or a `pintls.Keyring`), dial from
+  browsers with a relay URL or a statement, and from native clients with
+  `pintls.ClientConfig`. Opt out only where you trust the relay's operator.
+- **Protect keys.** `endpoint.pem` and the leaf directory are `0600` and
+  belong to the service's user; the relay's keys to the relay's. Never commit
+  them.
+- **Never a wildcard on the relay's certificate,** and a CAA record bound to
+  its ACME account.
+- **Restrict `-control`** to your connectors for a private relay.
+- **Bind `-backend` narrowly,** to loopback or an interface that serves only
+  the intended service.
+- **Authorize at the application.** A route ID is not a secret.
+- **Pages:** serve the page from an origin you trust. A page with a
+  Content-Security-Policy allows pinned WebTransport with
+  `'unsafe-webtransport-hashes'` in `connect-src`.

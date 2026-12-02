@@ -29,7 +29,7 @@ Browser tickets use `/v1/routes/<id>`. Offers and redemptions use
 `POST /v1/handoffs`. The handoff handler refuses requests that carry an
 Origin header, so a web page cannot use it.
 
-In Compose, set `NATIVE_HANDOFF=true` and uncomment the HTTPS port mapping.
+In Compose, set `NATIVE_HANDOFF=true`; the HTTPS port is already published.
 For handoff alone, also set `RELAY_HTTPS_LISTEN=:19453`.
 
 To run handoff without a relay, on a listener of its own:

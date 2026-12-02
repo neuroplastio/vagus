@@ -1,6 +1,6 @@
 # Embed the outbound connector
 
-Applications can expose an existing QUIC listener by importing `neuroplast.io/vagus/pkg/endpoint`. Supply a persistent Ed25519 `crypto.Signer`, the TLS trust configuration for your relay, and the UDP address of your listener. Call `endpoint.Dial`, then `ForwardUDP`. Your application owns the backend listener, its certificate and its shutdown context.
+Applications can expose an existing QUIC listener by importing `neuroplast.io/vagus/pkg/endpoint`. Supply a persistent Ed25519 `crypto.Signer`, the TLS trust configuration for your relay, and the UDP address of your listener. Call `endpoint.Dial`, then `ForwardUDP`. Your application owns the backend listener and its shutdown context; `neuroplast.io/vagus/pkg/pin/pintls` gives it certificates its clients can pin to the route ID ([below](#pinning-your-services-certificate)).
 
 ## Add the module
 
@@ -25,9 +25,10 @@ flowchart LR
 
 For browser-side Go/TinyGo Wasm clients (`neuroplast.io/vagus/pkg/browser`), see [Browser integration](browser.md).
 
-`relay.ServeHTTPS` accepts a TCP listener and `relay.HTTPSOptions`.
-Set `Admission` to a browser policy, `NativeHandoff` to enable native
-offers, or both. See the [native client API](native-handoff.md#embed-it).
+`relay.ServeHTTPS` accepts a TCP listener and `relay.HTTPSOptions`. It
+always serves the routes' statements there; set `Admission` to a browser
+policy, `NativeHandoff` to enable native offers, or both. See the
+[native client API](native-handoff.md#embed-it).
 
 ## API reference
 
@@ -48,13 +49,13 @@ func Dial(
 
 func Probe(ctx context.Context, address string, config *tls.Config) (time.Duration, error)
 
-var ErrRouteHeld, ErrRelayFull error
-const MaxDetails = 4096
+var ErrRouteHeld, ErrRelayFull, ErrStatementRefused error
+const MaxStatement = 4096
 
 type Endpoint struct { /* unexported fields */ }
 
 func (e *Endpoint) ForwardUDP(ctx context.Context, backend *net.UDPAddr) error
-func (e *Endpoint) Publish(ctx context.Context, details []byte) error
+func (e *Endpoint) Publish(ctx context.Context, statement []byte) error
 func (e *Endpoint) Done() <-chan struct{}
 func (e *Endpoint) Err() error
 func (e *Endpoint) RTT() time.Duration
@@ -70,7 +71,7 @@ func (e *Endpoint) Close() error
   - The caller is responsible for calling `e.Close()`.
   - Returns `ErrRouteHeld` when the relay already holds a link for this key (an earlier link, until the relay times it out), and `ErrRelayFull` when it serves no more endpoints.
 - **`Probe`:** Times one admission exchange with a relay without claiming a route, for ranking sites before registering.
-- **`Publish`:** Replaces the details the relay serves browsers for this route at `GET /v1/details/<route-id>` on its admission origin, at most `MaxDetails` bytes. The relay stores them as given until the link ends; sign what a browser should trust. Publish again after a reconnect.
+- **`Publish`:** Replaces the statement the relay serves for this route at `GET /v1/statements/<route-id>` on its HTTPS listener, at most `MaxStatement` bytes: `Keyring.Statement` from [`pin/pintls`](#pinning-your-services-certificate). It must be signed by this endpoint's key, or `Publish` returns `ErrStatementRefused`, and the relay refuses it too. Publish again after a reconnect and whenever the keyring rotates.
 - **`Done` / `Err` / `RTT`:** `Done` is closed when the link ends, `Err` says why, and `RTT` is the link's smoothed round-trip time.
 - **`ForwardUDP`:**
   - Call **once** per `*Endpoint`.
@@ -157,6 +158,61 @@ func main() {
 ```
 
 > **Note:** Your backend QUIC listener on `127.0.0.1:4443` manages its own application `*tls.Config`, ALPNs, client authentication, and HTTP/3 or WebTransport handlers. `pkg/endpoint` never inspects or terminates application TLS.
+
+## Pinning your service's certificate
+
+Package `neuroplast.io/vagus/pkg/pin/pintls` makes the service's leaf
+certificates from its identity key, so any client that knows the route ID can
+check them, and the relay can't stand in for the service:
+
+```go
+leaves := pintls.NewKeyring(identity) // the same ed25519.PrivateKey as Dial's
+if _, err := leaves.Rotate(time.Now()); err != nil {
+	return err
+}
+serverTLS := &tls.Config{
+	GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+		return leaves.Certificate(time.Now()), nil
+	},
+	NextProtos: []string{"h3"},
+	MinVersion: tls.VersionTLS13,
+}
+
+// After each Dial, and whenever Rotate reports a change (call it hourly):
+statement, err := leaves.Statement(nil) // or your own signed data, at most 2 KiB
+if err != nil {
+	return err
+}
+if err := ep.Publish(ctx, statement); err != nil {
+	return err
+}
+```
+
+- **`NewKeyring(identity)`, `Rotate(now)`:** leaves are ECDSA P-256 and valid
+  for 13 days; `Rotate` makes the next one when the newest has under 6 days
+  left and drops expired ones. When it reports a change, publish a new
+  statement.
+- **`Certificate(now)`:** the leaf to present: the current one until it has
+  under a day left, then the next, which the statement has listed for days.
+- **`Statement(data)`:** the signed statement for every leaf held, with `data`
+  of your own; browsers check it against the route ID.
+- **`State()`, `Restore(identity, state)`:** save the leaves across restarts,
+  so a restart doesn't present a leaf no published statement lists yet. The
+  state holds the leaves' private keys: store it as you store the identity.
+  After a `Restore`, `Rotate` reports a change if it dropped or made a leaf.
+- **`ClientConfig(routeID, base)`:** for a Go client: accepts the server only
+  if its leaf carries the route key's signature, valid now, in place of a CA
+  chain. It requires TLS 1.3 and takes the time from `base.Time` when set.
+
+```go
+cfg := pintls.ClientConfig(routeID, &tls.Config{NextProtos: []string{"h3"}})
+conn, err := quic.DialAddr(ctx, "relay.example.com:443", cfg, nil)
+```
+
+Package `neuroplast.io/vagus/pkg/pin` is the statement on its own, for code
+that only reads one (it builds under TinyGo): `Verify(statement, routeID,
+now)` returns the leaves valid now and the application's data, or
+`ErrWrongRoute`, `ErrNoValidLeaf` or an error for a malformed statement.
 
 ### `pkg/relay`
 

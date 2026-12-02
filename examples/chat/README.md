@@ -9,9 +9,11 @@ What it shows:
 
 - **The connector inside a service.** `endpoint.Dial` and `ForwardUDP` in a
   few lines, with no sidecar.
-- **TLS the relay never holds.** The room makes its own ECDSA certificate at
-  startup, valid for 10 days, and the page pins its SHA-256 hash. The relay
-  forwards the session without being able to read it.
+- **TLS pinned to the name.** The room's leaves come from a keyring its
+  route key signs (`pkg/pin/pintls`). It publishes their statement to the
+  relay and puts it in the page's config; the page checks it against the
+  route ID and pins the leaf. The relay forwards the session without being
+  able to read it or answer in the room's place.
 - **The service decides who may use it.** The relay forwards any client that
   knows the name. The room accepts only sessions whose Origin is its own page.
 

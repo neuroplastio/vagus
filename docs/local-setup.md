@@ -57,12 +57,13 @@ Because `control.pem` has `CA:TRUE`, it serves both as the relay's `-cert` and a
 
 ## 3. Attach a local QUIC service
 
-Assuming your QUIC service is already listening on UDP `127.0.0.1:4443`, start `relay` and `connect` using the bootstrapped directory:
+Assuming your QUIC service is already listening on UDP `127.0.0.1:4443`, start `relay` and `connect` using the bootstrapped directory. The connector keeps your service's pinned TLS leaf in `$state/leaves`:
 
 ```sh
 ./vagus relay \
   -public 127.0.0.1:19452 \
   -control 127.0.0.1:19451 \
+  -https 127.0.0.1:19453 \
   -domain relay.test \
   -cert "$state/control.pem" \
   -key "$state/control.key" &
@@ -72,7 +73,8 @@ relay_pid=$!
   -relay 127.0.0.1:19451 \
   -ca "$state/control.pem" \
   -identity "$state/endpoint.pem" \
-  -backend 127.0.0.1:4443 &
+  -backend 127.0.0.1:4443 \
+  -leaf-dir "$state/leaves" &
 endpoint_pid=$!
 
 printf 'Service hostname: %s.relay.test:19452\n' "$id"
@@ -97,7 +99,7 @@ flowchart LR
 ### Connecting a client or browser
 
 1. **Destination and SNI:** Connect to UDP `127.0.0.1:19452` with TLS Server Name Indication (SNI) set to `<id>.relay.test`.
-2. **Application TLS:** Your backend service must serve a certificate matching `<id>.relay.test` (or a WebTransport server certificate hash trusted by the client). Do **not** configure clients to trust `control.pem` for application traffic—`control.pem` authenticates only the separate relay control connection.
+2. **Application TLS:** Your service presents `$state/leaves/cert.pem` and `key.pem`, and reads them again when `cert.pem` changes. Clients pin it to the route ID: Go clients with `pintls.ClientConfig(id, cfg)`, browsers with the [browser client](browser.md#pinning) and the relay URL `https://localhost:19453`. Do **not** configure clients to trust `control.pem` for application traffic: it authenticates only the relay.
 3. **Browser hostname resolution:** Chromium can map the wildcard suffix to loopback without editing `/etc/hosts`:
 
    ```sh
