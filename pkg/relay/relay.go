@@ -69,7 +69,15 @@ type route struct {
 	addr                           netip.AddrPort
 	id                             uint32
 	endpoint                       *connector
-	seen                           atomic.Int64
+	// seen is 0 when the route saw traffic since the last expireRoutes tick,
+	// or the Unix nanosecond timestamp of the last tick that observed it active.
+	seen atomic.Int64
+}
+
+func (p *route) touch() {
+	if p.seen.Load() != 0 {
+		p.seen.Store(0)
+	}
 }
 
 type opening struct {
@@ -341,7 +349,7 @@ func (r *router) hold(ctx context.Context, c *quic.Conn) {
 			r.mu.RUnlock()
 			continue
 		}
-		peer.seen.Store(time.Now().UnixNano())
+		peer.touch()
 		addr := peer.addr
 		var needCIDUpdate, retry bool
 		var scid cid
@@ -387,7 +395,7 @@ func (r *router) selectRoute(addr netip.AddrPort, b []byte) (*route, [][]byte) {
 	}
 	r.mu.RLock()
 	if p := r.byPeer[addr]; p != nil && (r.issuer == nil || format == nil || dcid == p.firstDCID || (p.retryCID.len > 0 && dcid == p.retryCID) || (p.serverCID.len > 0 && dcid == p.serverCID)) {
-		p.seen.Store(time.Now().UnixNano())
+		p.touch()
 		r.mu.RUnlock()
 		return p, nil
 	}
@@ -405,7 +413,7 @@ func (r *router) selectRoute(addr netip.AddrPort, b []byte) (*route, [][]byte) {
 	// stalls active packet forwarding or admission handlers.
 	sc := initialScratchPool.Get().(*initialScratch)
 	defer initialScratchPool.Put(sc)
-	plain, err := format.payloadInto(b, sc.plain[:0])
+	plain, err := format.payloadIntoScratch(b, sc)
 	if err != nil {
 		r.mu.Lock()
 		r.deletePending(addr)
@@ -417,7 +425,7 @@ func (r *router) selectRoute(addr netip.AddrPort, b []byte) (*route, [][]byte) {
 	defer r.mu.Unlock()
 	previous := r.byPeer[addr]
 	if p := previous; p != nil && (r.issuer == nil || dcid == p.firstDCID || (p.retryCID.len > 0 && dcid == p.retryCID) || (p.serverCID.len > 0 && dcid == p.serverCID)) {
-		p.seen.Store(time.Now().UnixNano())
+		p.touch()
 		return p, nil
 	}
 	if r.issuer != nil && r.issuer.waiting[ip] == 0 {
@@ -521,7 +529,6 @@ func (r *router) selectRoute(addr netip.AddrPort, b []byte) (*route, [][]byte) {
 		delete(r.byID, previous.id)
 	}
 	p := &route{firstDCID: dcid, addr: addr, id: r.next, endpoint: l}
-	p.seen.Store(time.Now().UnixNano())
 	r.byPeer[addr] = p
 	r.byID[p.id] = p
 
@@ -579,7 +586,10 @@ func (r *router) expireRoutes(ctx context.Context) {
 			}
 			nowNano := now.UnixNano()
 			for id, p := range r.byID {
-				if nowNano-p.seen.Load() > int64(protocol.RouteLifetime) {
+				last := p.seen.Load()
+				if last == 0 {
+					p.seen.Store(nowNano)
+				} else if nowNano-last > int64(protocol.RouteLifetime) {
 					delete(r.byID, id)
 					delete(r.byPeer, p.addr)
 				}

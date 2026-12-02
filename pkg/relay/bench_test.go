@@ -216,7 +216,7 @@ func BenchmarkRouterActiveParallel(b *testing.B) {
 				r.mu.RLock()
 				peer := r.byID[id]
 				if peer != nil && peer.endpoint == ep {
-					peer.seen.Store(time.Now().UnixNano())
+					peer.touch()
 				}
 				r.mu.RUnlock()
 				if peer == nil {

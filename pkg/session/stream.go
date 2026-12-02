@@ -8,6 +8,66 @@ import (
 	"time"
 )
 
+// notify is a condition signal selectable alongside s.done and a deadline timer.
+// All methods are called with s.mu held; wait releases s.mu while blocked.
+// For 0 or 1 waiter (the common case), signal and wait allocate nothing; with
+// multiple concurrent waiters, closing and replacing ch wakes every waiter.
+type notify struct {
+	ch      chan struct{}
+	waiters int
+}
+
+func newNotify() notify {
+	return notify{ch: make(chan struct{}, 1)}
+}
+
+func (n *notify) signal() {
+	switch n.waiters {
+	case 0:
+		return
+	case 1:
+		select {
+		case n.ch <- struct{}{}:
+		default:
+		}
+	default:
+		close(n.ch)
+		n.ch = make(chan struct{}, 1)
+	}
+}
+
+func (n *notify) wait(s *Session, by time.Time) {
+	if n.waiters > 0 && len(n.ch) > 0 {
+		close(n.ch)
+		n.ch = make(chan struct{}, 1)
+	}
+	ch := n.ch
+	n.waiters++
+	s.mu.Unlock()
+	if by.IsZero() {
+		select {
+		case <-ch:
+		case <-s.done:
+		}
+	} else {
+		t := time.NewTimer(time.Until(by))
+		select {
+		case <-ch:
+		case <-s.done:
+		case <-t.C:
+		}
+		t.Stop()
+	}
+	s.mu.Lock()
+	n.waiters--
+	if n.waiters == 0 {
+		select {
+		case <-n.ch:
+		default:
+		}
+	}
+}
+
 // Stream is a bidirectional stream of a session: a net.Conn whose CloseWrite
 // ends the writing half alone.
 type Stream struct {
@@ -31,45 +91,20 @@ type Stream struct {
 	writeErr   error // why this side can't write: ended, or the peer stopped
 	finSent    bool
 	resetSent  bool
-	readable   chan struct{}
+	readable   notify
 	readBy     time.Time
 	writeBy    time.Time
 }
 
 func newStream(s *Session, id uint32) *Stream {
-	return &Stream{s: s, id: id, recvLimit: StreamWindow, sendCredit: StreamWindow, readable: make(chan struct{})}
+	return &Stream{s: s, id: id, recvLimit: StreamWindow, sendCredit: StreamWindow, readable: newNotify()}
 }
 
 // signal wakes a Read waiting on st. s.mu is held.
-func (st *Stream) signal() {
-	close(st.readable)
-	st.readable = make(chan struct{})
-}
+func (st *Stream) signal() { st.readable.signal() }
 
 // ID is the stream's number in its session: odd for the initiator's.
 func (st *Stream) ID() uint32 { return st.id }
-
-// wait blocks until ch is closed, the session ends or by passes. s.mu is held
-// on entry and on return.
-func (st *Stream) wait(ch chan struct{}, by time.Time) {
-	s := st.s
-	s.mu.Unlock()
-	defer s.mu.Lock()
-	if by.IsZero() {
-		select {
-		case <-ch:
-		case <-s.done:
-		}
-		return
-	}
-	t := time.NewTimer(time.Until(by))
-	defer t.Stop()
-	select {
-	case <-ch:
-	case <-s.done:
-	case <-t.C:
-	}
-}
 
 func (st *Stream) Read(p []byte) (int, error) {
 	s := st.s
@@ -117,7 +152,7 @@ func (st *Stream) Read(p []byte) (int, error) {
 			s.mu.Unlock()
 			return 0, err
 		}
-		st.wait(st.readable, st.readBy)
+		st.readable.wait(s, st.readBy)
 	}
 }
 
@@ -143,7 +178,7 @@ func (st *Stream) Write(p []byte) (int, error) {
 			if err != nil || (st.sendCredit > 0 && s.sendCredit > 0) {
 				break
 			}
-			st.wait(s.wake, st.writeBy)
+			s.wake.wait(s, st.writeBy)
 		}
 		if err != nil {
 			s.mu.Unlock()

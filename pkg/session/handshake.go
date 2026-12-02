@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync"
 
 	"github.com/tinylib/msgp/msgp"
 	"neuroplast.io/vagus/pkg/noise"
@@ -42,8 +43,8 @@ func Dial(ctx context.Context, rw io.ReadWriteCloser, route string, key *ecdh.Pu
 	if err := writeRecord(rw, msg); err != nil {
 		return nil, ctxErr(ctx, err)
 	}
-	buf := make([]byte, noise.MaxMessage)
-	reply, err := readRecord(rw, buf)
+	buf := make([]byte, recordBufSize)
+	reply, buf, err := readRecord(rw, buf)
 	if err != nil {
 		return nil, ctxErr(ctx, err)
 	}
@@ -58,7 +59,7 @@ func Dial(ctx context.Context, rw io.ReadWriteCloser, route string, key *ecdh.Pu
 	if !stop() {
 		return nil, ctx.Err()
 	}
-	return newSession(rw, t, true, path), nil
+	return newSessionWithBuf(rw, t, true, path, buf), nil
 }
 
 // Accept runs the responder's handshake on rw for route, with the service's
@@ -67,8 +68,8 @@ func Dial(ctx context.Context, rw io.ReadWriteCloser, route string, key *ecdh.Pu
 func Accept(ctx context.Context, rw io.ReadWriteCloser, route string, keys []*ecdh.PrivateKey) (*Session, error) {
 	stop := context.AfterFunc(ctx, func() { abort(rw) })
 	defer stop()
-	buf := make([]byte, noise.MaxMessage)
-	msg, err := readRecord(rw, buf)
+	buf := make([]byte, recordBufSize)
+	msg, buf, err := readRecord(rw, buf)
 	if err != nil {
 		return nil, ctxErr(ctx, err)
 	}
@@ -97,7 +98,7 @@ func Accept(ctx context.Context, rw io.ReadWriteCloser, route string, keys []*ec
 	if !stop() {
 		return nil, ctx.Err()
 	}
-	return newSession(rw, t, false, hello.Path), nil
+	return newSessionWithBuf(rw, t, false, hello.Path, buf), nil
 }
 
 func ctxErr(ctx context.Context, err error) error {
@@ -107,19 +108,34 @@ func ctxErr(ctx context.Context, err error) error {
 	return err
 }
 
+var (
+	handshakeWriters = sync.Pool{New: func() any { return msgp.NewWriterSize(nil, 256) }}
+	handshakeReaders = sync.Pool{New: func() any { return msgp.NewReaderSize(nil, 512) }}
+)
+
 // A handshake payload is sealed whole, so it is encoded whole; it runs once
 // a session.
 func encode(b *bytes.Buffer, m msgp.Encodable) error {
-	w := msgp.NewWriter(b)
-	if err := m.EncodeMsg(w); err != nil {
-		return err
+	w := handshakeWriters.Get().(*msgp.Writer)
+	w.Reset(b)
+	err := m.EncodeMsg(w)
+	if err == nil {
+		err = w.Flush()
 	}
-	return w.Flush()
+	w.Reset(nil)
+	handshakeWriters.Put(w)
+	return err
 }
 
 func decode(b []byte, m msgp.Decodable) error {
-	r := msgp.NewReader(bytes.NewReader(b))
+	var br bytes.Reader
+	br.Reset(b)
+	r := handshakeReaders.Get().(*msgp.Reader)
+	r.Reset(&br)
 	r.SetMaxRecursionDepth(2)
 	r.SetMaxStringLength(MaxPath)
-	return m.DecodeMsg(r)
+	err := m.DecodeMsg(r)
+	r.Reset(nil)
+	handshakeReaders.Put(r)
+	return err
 }

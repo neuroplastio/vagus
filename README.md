@@ -110,7 +110,7 @@ Give each relay its own domain and host-specific certificate, never a wildcard c
 
 ## Performance
 
-For an established client route, the relay forwards a packet in about 220 ns on one core with zero allocations and no cryptography. A new connection takes a few microseconds once to decrypt the QUIC Initial packet and parse its SNI. See [Performance](docs/performance.md) for benchmark tables and instructions.
+For an established client route, the relay forwards a packet in about 150 ns on one core with zero allocations and no cryptography. A new connection takes a few microseconds once to decrypt the QUIC Initial packet and parse its SNI. See [Performance](docs/performance.md) for benchmark tables and instructions.
 
 ## Packages
 

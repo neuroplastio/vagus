@@ -164,6 +164,7 @@ func carry(ctx context.Context, ws *websocket.Conn, s *quic.Stream, link context
 	defer idle.Stop()
 	up := make(chan error, 1)
 	go func() {
+		upBuf := make([]byte, sessionBuffer)
 		for {
 			typ, msg, err := ws.Reader(ctx)
 			if err == nil && typ != websocket.MessageBinary {
@@ -171,7 +172,7 @@ func carry(ctx context.Context, ws *websocket.Conn, s *quic.Stream, link context
 			}
 			if err == nil {
 				moved()
-				_, err = io.Copy(s, msg)
+				_, err = io.CopyBuffer(s, msg, upBuf)
 			}
 			if err != nil {
 				up <- err

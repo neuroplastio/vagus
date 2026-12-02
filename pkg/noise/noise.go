@@ -59,8 +59,9 @@ var (
 var newEphemeral = func() (*ecdh.PrivateKey, error) { return ecdh.X25519().GenerateKey(rand.Reader) }
 
 type cipherState struct {
-	aead cipher.AEAD
-	n    uint64
+	aead  cipher.AEAD
+	n     uint64
+	nonce [chacha20poly1305.NonceSize]byte
 }
 
 func newCipher(k []byte) cipherState {
@@ -71,29 +72,27 @@ func newCipher(k []byte) cipherState {
 	return cipherState{aead: aead}
 }
 
-func (c *cipherState) nonce() (nonce [chacha20poly1305.NonceSize]byte, err error) {
+func (c *cipherState) setNonce() error {
 	if c.n == math.MaxUint64 {
-		return nonce, ErrNonceExhausted
+		return ErrNonceExhausted
 	}
-	binary.LittleEndian.PutUint64(nonce[4:], c.n)
-	return nonce, nil
+	binary.LittleEndian.PutUint64(c.nonce[4:], c.n)
+	return nil
 }
 
 func (c *cipherState) seal(dst, ad, plaintext []byte) ([]byte, error) {
-	nonce, err := c.nonce()
-	if err != nil {
+	if err := c.setNonce(); err != nil {
 		return nil, err
 	}
 	c.n++
-	return c.aead.Seal(dst, nonce[:], plaintext, ad), nil
+	return c.aead.Seal(dst, c.nonce[:], plaintext, ad), nil
 }
 
 func (c *cipherState) open(dst, ad, ciphertext []byte) ([]byte, error) {
-	nonce, err := c.nonce()
-	if err != nil {
+	if err := c.setNonce(); err != nil {
 		return nil, err
 	}
-	out, err := c.aead.Open(dst, nonce[:], ciphertext, ad)
+	out, err := c.aead.Open(dst, c.nonce[:], ciphertext, ad)
 	if err != nil {
 		return nil, ErrAuthentication
 	}

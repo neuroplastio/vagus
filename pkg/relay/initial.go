@@ -200,6 +200,16 @@ func (format *initialFormat) payload(datagram []byte) ([]byte, error) {
 }
 
 func (format *initialFormat) payloadInto(datagram, dst []byte) ([]byte, error) {
+	sc := initialScratchPool.Get().(*initialScratch)
+	defer initialScratchPool.Put(sc)
+	return format.payloadWithScratch(datagram, dst, sc)
+}
+
+func (format *initialFormat) payloadIntoScratch(datagram []byte, sc *initialScratch) ([]byte, error) {
+	return format.payloadWithScratch(datagram, sc.plain[:0], sc)
+}
+
+func (format *initialFormat) payloadWithScratch(datagram, dst []byte, sc *initialScratch) ([]byte, error) {
 	if len(datagram) < 7 {
 		return nil, errInitial
 	}
@@ -224,9 +234,6 @@ func (format *initialFormat) payloadInto(datagram, dst []byte) ([]byte, error) {
 	}
 	pos := len(datagram) - len(cur) + n
 	packet := datagram[:pos+int(length)]
-
-	sc := initialScratchPool.Get().(*initialScratch)
-	defer initialScratchPool.Put(sc)
 
 	// RFC 9001 §5.2 Initial key derivation using single-block HKDF-Expand (L <= 32).
 	hmacSum(sc.h, &format.saltIpad, &format.saltOpad, dcid, sc.inner[:], sc.initial[:0])
@@ -262,7 +269,7 @@ func (format *initialFormat) payloadInto(datagram, dst []byte) ([]byte, error) {
 
 func (f *flight) add(packet []byte) (string, error) {
 	sc := initialScratchPool.Get().(*initialScratch)
-	plain, err := f.format.payloadInto(packet, sc.plain[:0])
+	plain, err := f.format.payloadIntoScratch(packet, sc)
 	if err != nil {
 		initialScratchPool.Put(sc)
 		return "", err
@@ -270,6 +277,17 @@ func (f *flight) add(packet []byte) (string, error) {
 	host, err := f.addDecrypted(packet, plain)
 	initialScratchPool.Put(sc)
 	return host, err
+}
+
+func skipPadding(b []byte) []byte {
+	i := 0
+	for len(b)-i >= 8 && binary.LittleEndian.Uint64(b[i:]) == 0 {
+		i += 8
+	}
+	for i < len(b) && b[i] == 0 {
+		i++
+	}
+	return b[i:]
 }
 
 // parseSingleInitial handles the common case where an entire ClientHello fits
@@ -282,11 +300,7 @@ func parseSingleInitial(plain []byte) (host string, h3 bool, complete bool, err 
 	needFlight := false
 	for len(cur) > 0 {
 		if cur[0] == 0 {
-			i := 1
-			for i < len(cur) && cur[i] == 0 {
-				i++
-			}
-			cur = cur[i:]
+			cur = skipPadding(cur)
 			continue
 		}
 		if cur[0] == 1 {
@@ -337,11 +351,7 @@ func (f *flight) addDecrypted(packet, plain []byte) (string, error) {
 	cur := plain
 	for len(cur) > 0 {
 		if cur[0] == 0 {
-			i := 1
-			for i < len(cur) && cur[i] == 0 {
-				i++
-			}
-			cur = cur[i:]
+			cur = skipPadding(cur)
 			continue
 		}
 		if cur[0] == 1 {
@@ -371,17 +381,36 @@ func (f *flight) addDecrypted(packet, plain []byte) (string, error) {
 			cur = cur[clen:]
 			base := int(off)
 			end := base + int(clen)
-			for i, v := range chunk {
-				idx := base + i
-				mask := byte(1 << (idx & 7))
-				if f.seen[idx>>3]&mask != 0 {
-					if f.data[idx] != v {
-						return "", errInitial
+			if base >= f.maxEnd {
+				if len(chunk) > 0 {
+					copy(f.data[base:end], chunk)
+					startByte := base >> 3
+					endByte := (end - 1) >> 3
+					lowMask := byte(0xff << (base & 7))
+					highMask := byte(0xff >> (7 - ((end - 1) & 7)))
+					if startByte == endByte {
+						f.seen[startByte] |= lowMask & highMask
+					} else {
+						f.seen[startByte] |= lowMask
+						for j := startByte + 1; j < endByte; j++ {
+							f.seen[j] = 0xff
+						}
+						f.seen[endByte] |= highMask
 					}
-					continue
 				}
-				f.data[idx] = v
-				f.seen[idx>>3] |= mask
+			} else {
+				for i, v := range chunk {
+					idx := base + i
+					mask := byte(1 << (idx & 7))
+					if f.seen[idx>>3]&mask != 0 {
+						if f.data[idx] != v {
+							return "", errInitial
+						}
+						continue
+					}
+					f.data[idx] = v
+					f.seen[idx>>3] |= mask
+				}
 			}
 			if end > f.maxEnd {
 				f.maxEnd = end

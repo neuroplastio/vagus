@@ -42,6 +42,10 @@ const (
 	MaxReason = 256
 
 	maxChunk = 16 << 10
+	// recordBufSize fits a full data frame (type + stream ID + maxChunk),
+	// Noise authentication tag, and 2-byte length prefix without reallocating.
+	// Incoming records larger than this grow on demand up to noise.MaxMessage.
+	recordBufSize = 2 + 1 + 4 + maxChunk + noise.Overhead
 	// maxPending bounds the control frames waiting while the byte stream is
 	// busy: credit, refusals and keepalives the read loop can't wait to
 	// write.
@@ -144,25 +148,32 @@ type Session struct {
 	recvTotal  int64 // bytes received on the session
 	recvLimit  int64 // bytes the session may receive before more credit
 	recvUnack  int64 // bytes read since the last session credit
-	wake       chan struct{}
+	wake       notify
 	done       chan struct{}
 	err        error
 }
 
 func newSession(rw io.ReadWriteCloser, t *noise.Transport, client bool, path string) *Session {
+	return newSessionWithBuf(rw, t, client, path, nil)
+}
+
+func newSessionWithBuf(rw io.ReadWriteCloser, t *noise.Transport, client bool, path string, readBuf []byte) *Session {
+	if cap(readBuf) < recordBufSize {
+		readBuf = make([]byte, recordBufSize)
+	}
 	s := &Session{
 		rw:         rw,
 		t:          t,
 		client:     client,
 		path:       path,
 		wsem:       make(chan struct{}, 1),
-		rec:        make([]byte, 2, 2+noise.MaxMessage),
+		rec:        make([]byte, 2, recordBufSize),
 		streams:    map[uint32]*Stream{},
 		nextID:     2,
 		accept:     make(chan *Stream, AcceptBacklog),
 		sendCredit: SessionWindow,
 		recvLimit:  SessionWindow,
-		wake:       make(chan struct{}),
+		wake:       newNotify(),
 		done:       make(chan struct{}),
 	}
 	if client {
@@ -173,7 +184,7 @@ func newSession(rw io.ReadWriteCloser, t *noise.Transport, client bool, path str
 	s.enc = msgp.NewWriterSize(&s.ctl, 256)
 	s.lastWrite.Store(time.Now().UnixNano())
 	s.keepalive = time.AfterFunc(keepAlive, s.ping)
-	go s.readLoop()
+	go s.readLoop(readBuf)
 	return s
 }
 
@@ -264,10 +275,7 @@ func (s *Session) markEnded(err error) bool {
 }
 
 // broadcast wakes every writer waiting for credit. s.mu is held.
-func (s *Session) broadcast() {
-	close(s.wake)
-	s.wake = make(chan struct{})
-}
+func (s *Session) broadcast() { s.wake.signal() }
 
 // OpenStream opens a stream the peer will accept.
 func (s *Session) OpenStream(ctx context.Context) (*Stream, error) {
@@ -452,14 +460,15 @@ func (s *Session) ping() {
 	}
 }
 
-func (s *Session) readLoop() {
-	buf := make([]byte, noise.MaxMessage)
+func (s *Session) readLoop(buf []byte) {
 	var br bytes.Reader
 	dec := msgp.NewReaderSize(&br, 512)
 	dec.SetMaxRecursionDepth(2)
 	dec.SetMaxStringLength(MaxReason)
 	for {
-		rec, err := readRecord(s.rw, buf)
+		var rec []byte
+		var err error
+		rec, buf, err = readRecord(s.rw, buf)
 		if err == nil {
 			rec, err = s.t.Open(rec[:0], rec)
 		}
@@ -481,20 +490,28 @@ func (s *Session) readLoop() {
 	}
 }
 
-// readRecord reads one length-prefixed record into buf.
-func readRecord(r io.Reader, buf []byte) ([]byte, error) {
-	var n [2]byte
-	if _, err := io.ReadFull(r, n[:]); err != nil {
-		return nil, err
+// readRecord reads one length-prefixed record into buf, growing buf on demand
+// up to noise.MaxMessage (the uint16 wire bound).
+func readRecord(r io.Reader, buf []byte) ([]byte, []byte, error) {
+	if cap(buf) < 2 {
+		buf = make([]byte, 2)
 	}
-	rec := buf[:binary.BigEndian.Uint16(n[:])]
+	hdr := buf[:2]
+	if _, err := io.ReadFull(r, hdr); err != nil {
+		return nil, buf, err
+	}
+	size := int(binary.BigEndian.Uint16(hdr))
+	if cap(buf) < size {
+		buf = make([]byte, size)
+	}
+	rec := buf[:size]
 	if _, err := io.ReadFull(r, rec); err != nil {
 		if errors.Is(err, io.EOF) {
 			err = io.ErrUnexpectedEOF
 		}
-		return nil, err
+		return nil, buf, err
 	}
-	return rec, nil
+	return rec, buf, nil
 }
 
 // writeRecord writes msg after its length.
