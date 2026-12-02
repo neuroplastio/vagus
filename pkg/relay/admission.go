@@ -46,13 +46,24 @@ const (
 
 type issuer struct {
 	Admission
-	origins   map[string]bool
-	tickets   map[string]ticket
-	waiting   map[netip.Addr]int
+	limiter
+	origins map[string]bool
+	tickets map[string]ticket
+	waiting map[netip.Addr]int
+	checks  chan struct{}
+}
+
+// limiter allows each source (an IPv4 address or IPv6 /64) perMinute
+// attempts a minute, in a table of at most maxRateBuckets sources.
+type limiter struct {
+	perMinute int
 	rates     map[netip.Prefix]*window
 	rateOrder *list.List
 	ipv6Alloc map[netip.Prefix]int
-	checks    chan struct{}
+}
+
+func newLimiter(perMinute int) limiter {
+	return limiter{perMinute: perMinute, rates: map[netip.Prefix]*window{}, rateOrder: list.New(), ipv6Alloc: map[netip.Prefix]int{}}
 }
 
 func isEndpointLabel(s string) bool {
@@ -69,21 +80,19 @@ func isEndpointLabel(s string) bool {
 }
 
 func newIssuer(policy Admission) (*issuer, error) {
-	i := &issuer{
-		Admission: policy,
-		origins:   map[string]bool{},
-		tickets:   map[string]ticket{},
-		waiting:   map[netip.Addr]int{},
-		rates:     map[netip.Prefix]*window{},
-		rateOrder: list.New(),
-		ipv6Alloc: map[netip.Prefix]int{},
-		checks:    make(chan struct{}, 32),
-	}
 	if len(policy.Origins) == 0 || policy.AttemptsPerMinute < 0 {
 		return nil, errors.New("admission requires allowed origins and a nonnegative rate")
 	}
-	if i.AttemptsPerMinute == 0 {
-		i.AttemptsPerMinute = 30
+	if policy.AttemptsPerMinute == 0 {
+		policy.AttemptsPerMinute = 30
+	}
+	i := &issuer{
+		Admission: policy,
+		limiter:   newLimiter(policy.AttemptsPerMinute),
+		origins:   map[string]bool{},
+		tickets:   map[string]ticket{},
+		waiting:   map[netip.Addr]int{},
+		checks:    make(chan struct{}, 32),
 	}
 	for _, origin := range policy.Origins {
 		u, err := url.Parse(origin)
@@ -106,7 +115,7 @@ func ServeAdmitted(ctx context.Context, public *net.UDPConn, control net.PacketC
 	return ServeHTTPS(ctx, public, control, domain, cert, https, HTTPSOptions{Admission: &policy})
 }
 
-func (i *issuer) deleteRate(key netip.Prefix) {
+func (i *limiter) deleteRate(key netip.Prefix) {
 	w, ok := i.rates[key]
 	if !ok {
 		return
@@ -124,7 +133,7 @@ func (i *issuer) deleteRate(key netip.Prefix) {
 	}
 }
 
-func (i *issuer) evictRate(now time.Time) {
+func (i *limiter) evictRate(now time.Time) {
 	victim := i.rateOrder.Back()
 	if victim == nil {
 		return
@@ -138,7 +147,7 @@ func (i *issuer) evictRate(now time.Time) {
 			chosen = e
 			break
 		}
-		if w.count < i.AttemptsPerMinute {
+		if w.count < i.perMinute {
 			chosen = e
 			break
 		}
@@ -146,7 +155,7 @@ func (i *issuer) evictRate(now time.Time) {
 	i.deleteRate(chosen.Value.(*window).key)
 }
 
-func (i *issuer) allowAttempt(ip netip.Addr, now time.Time) bool {
+func (i *limiter) allowAttempt(ip netip.Addr, now time.Time) bool {
 	key := sourceBucket(ip)
 	if w, exists := i.rates[key]; exists {
 		i.rateOrder.MoveToFront(w.elem)
@@ -154,7 +163,7 @@ func (i *issuer) allowAttempt(ip netip.Addr, now time.Time) bool {
 			w.count = 0
 			w.end = now.Add(time.Minute)
 		}
-		if w.count >= i.AttemptsPerMinute {
+		if w.count >= i.perMinute {
 			return false
 		}
 		w.count++
@@ -176,7 +185,7 @@ func (i *issuer) allowAttempt(ip netip.Addr, now time.Time) bool {
 	for len(i.rates) >= maxRateBuckets {
 		i.evictRate(now)
 	}
-	if i.AttemptsPerMinute <= 0 {
+	if i.perMinute <= 0 {
 		return false
 	}
 	w := &window{key: key, count: 1, end: now.Add(time.Minute)}
@@ -203,6 +212,10 @@ func (i *issuer) expire(now time.Time) {
 			i.remove(k, t)
 		}
 	}
+	i.limiter.expire(now)
+}
+
+func (i *limiter) expire(now time.Time) {
 	for k, w := range i.rates {
 		if !now.Before(w.end) {
 			i.deleteRate(k)
@@ -229,10 +242,6 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	w.Header().Set("Access-Control-Allow-Origin", origin)
-	if id, ok := strings.CutPrefix(req.URL.Path, "/v1/details/"); ok {
-		r.serveDetails(w, req, id)
-		return
-	}
 	id := strings.TrimPrefix(req.URL.Path, "/v1/routes/")
 	if id == req.URL.Path || !isEndpointLabel(id) {
 		w.WriteHeader(http.StatusNotFound)
@@ -317,49 +326,4 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if status == http.StatusCreated {
 		_, _ = w.Write(labelBuf[:])
 	}
-}
-
-// serveDetails answers GET /v1/details/<route ID> with the details the
-// route's endpoint last published: opaque bytes the endpoint signed, which
-// a browser checks itself. The rate limit is admission's.
-func (r *router) serveDetails(w http.ResponseWriter, req *http.Request, id string) {
-	if !isEndpointLabel(id) {
-		w.WriteHeader(http.StatusNotFound)
-		return
-	}
-	if req.Method == http.MethodOptions {
-		w.Header().Set("Access-Control-Allow-Methods", "GET")
-		w.WriteHeader(http.StatusNoContent)
-		return
-	}
-	if req.Method != http.MethodGet {
-		w.Header().Set("Allow", "GET, OPTIONS")
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-	addr, err := netip.ParseAddrPort(req.RemoteAddr)
-	if err != nil {
-		w.WriteHeader(http.StatusForbidden)
-		return
-	}
-	r.mu.Lock()
-	allowed := r.issuer.allowAttempt(addr.Addr().Unmap(), time.Now())
-	target := r.endpoints[id]
-	r.mu.Unlock()
-	if !allowed {
-		w.Header().Set("Retry-After", "60")
-		w.WriteHeader(http.StatusTooManyRequests)
-		return
-	}
-	var details *[]byte
-	if target != nil {
-		details = target.details.Load()
-	}
-	if details == nil {
-		w.WriteHeader(http.StatusNotFound)
-		return
-	}
-	w.Header().Set("Content-Type", "application/octet-stream")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(*details)
 }

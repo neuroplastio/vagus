@@ -149,6 +149,7 @@ func connect(ctx context.Context, args []string) error {
 	target := f.String("backend", "", "local QUIC service UDP address")
 	ca := f.String("ca", "", "PEM root certificate for a private relay")
 	mode := f.String("mode", endpoint.ModeStream, "stream or datagram")
+	leaves := f.String("leaf-dir", "", "keep the route's pinned TLS leaves here (cert.pem, key.pem for the backend) and publish their statement")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
@@ -158,6 +159,17 @@ func connect(ctx context.Context, args []string) error {
 	signer, err := credentials.ReadIdentity(*path)
 	if err != nil {
 		return err
+	}
+	var dir *leafDir
+	if *leaves != "" {
+		if dir, err = openLeafDir(*leaves, signer); err != nil {
+			return err
+		}
+		if _, err := dir.rotate(time.Now()); err != nil {
+			return err
+		}
+	} else {
+		fmt.Fprintln(os.Stderr, "warning: no -leaf-dir: clients can't pin this route's TLS, so they must trust the relay's operator")
 	}
 	addr, err := net.ResolveUDPAddr("udp", *target)
 	if err != nil {
@@ -182,7 +194,21 @@ func connect(ctx context.Context, args []string) error {
 	}
 	defer func() { _ = ep.Close() }()
 	fmt.Fprintln(os.Stderr, "admitted", endpoint.RouteID(signer.Public().(ed25519.PublicKey)))
-	return ep.ForwardUDP(ctx, addr)
+	if dir == nil {
+		return ep.ForwardUDP(ctx, addr)
+	}
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	go func() {
+		if err := dir.keep(ctx, ep); err != nil {
+			stop(err)
+		}
+	}()
+	err = ep.ForwardUDP(ctx, addr)
+	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+		return cause
+	}
+	return err
 }
 
 func bootstrap(ctx context.Context, args []string) error {

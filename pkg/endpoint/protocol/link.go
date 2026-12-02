@@ -388,11 +388,15 @@ func Ping(ctx context.Context, c *quic.Conn) (time.Duration, error) {
 // Conn is the link's QUIC connection.
 func (l *Link) Conn() *quic.Conn { return l.conn }
 
-// Publish replaces the details the relay serves for this link's route, on a
-// stream of its own, and waits for the relay to store them.
-func (l *Link) Publish(ctx context.Context, details []byte) error {
-	if len(details) == 0 || len(details) > MaxDetails {
-		return fmt.Errorf("details must hold 1 to %d bytes", MaxDetails)
+// ErrStatementRefused is Publish's error when the relay refuses the
+// statement: one the route's key didn't sign.
+var ErrStatementRefused = errors.New("the relay refused the statement")
+
+// Publish replaces the statement the relay serves for this link's route, on
+// a stream of its own, and waits for the relay to store it.
+func (l *Link) Publish(ctx context.Context, statement []byte) error {
+	if len(statement) == 0 || len(statement) > MaxStatement {
+		return fmt.Errorf("a statement holds 1 to %d bytes", MaxStatement)
 	}
 	s, err := l.conn.OpenStreamSync(ctx)
 	if err != nil {
@@ -404,7 +408,7 @@ func (l *Link) Publish(ctx context.Context, details []byte) error {
 	}
 	stop := context.AfterFunc(ctx, func() { _ = s.SetDeadline(time.Now()) })
 	defer stop()
-	if err := send(s, &msgDetails{Body: details}); err != nil {
+	if err := send(s, &msgStatement{Statement: statement}); err != nil {
 		return ctxErr(ctx, err)
 	}
 	_ = s.Close()
@@ -412,14 +416,19 @@ func (l *Link) Publish(ctx context.Context, details []byte) error {
 	defer putReader(r)
 	var stored msgStored
 	if err := stored.DecodeMsg(r); err != nil {
+		var refused *quic.StreamError
+		if errors.As(err, &refused) && refused.Remote && refused.ErrorCode == CodeBadStatement {
+			return ErrStatementRefused
+		}
 		return ctxErr(ctx, err)
 	}
 	return nil
 }
 
-// AcceptDetails waits for an endpoint's next published details and
-// acknowledges them once store has kept them. store owns the slice.
-func AcceptDetails(ctx context.Context, c *quic.Conn, store func([]byte)) error {
+// AcceptStatement waits for an endpoint's next published statement and
+// acknowledges it once store has kept it; when store refuses it, so does the
+// stream. store owns the slice.
+func AcceptStatement(ctx context.Context, c *quic.Conn, store func([]byte) error) error {
 	s, err := c.AcceptStream(ctx)
 	if err != nil {
 		return err
@@ -430,11 +439,15 @@ func AcceptDetails(ctx context.Context, c *quic.Conn, store func([]byte)) error 
 	}
 	r := getReader(s)
 	defer putReader(r)
-	var d msgDetails
-	if err := d.DecodeMsg(r); err != nil || len(d.Body) == 0 || len(d.Body) > MaxDetails {
-		return errors.New("invalid details")
+	var m msgStatement
+	if err := m.DecodeMsg(r); err != nil || len(m.Statement) == 0 || len(m.Statement) > MaxStatement {
+		s.CancelWrite(CodeBadStatement)
+		return errors.New("invalid statement")
 	}
-	store(d.Body)
+	if err := store(m.Statement); err != nil {
+		s.CancelWrite(CodeBadStatement)
+		return err
+	}
 	if err := send(s, &msgStored{}); err != nil {
 		return err
 	}

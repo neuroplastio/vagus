@@ -1,33 +1,31 @@
 // Command quic-echo is a QUIC echo service and client for trying vagus on one
-// machine. The service answers each stream with what it read. Its
-// certificate is self-signed for a wildcard name and written to a file, so
-// the client can check that it reached the service and not the relay.
+// machine. The service answers each stream with what it read. It presents the
+// pinned leaf `vagus connect -leaf-dir` keeps for its route, and the client
+// accepts only a leaf the route's key signed, so it can tell it reached the
+// service and not the relay.
 //
-//	quic-echo serve -listen 127.0.0.1:4443 -domain relay.test -cert-out echo.pem
-//	quic-echo dial -via 127.0.0.1:19452 -name <route-id>.relay.test -ca echo.pem hello
+//	vagus connect ... -leaf-dir leaves
+//	quic-echo serve -listen 127.0.0.1:4443 -leaf-dir leaves
+//	quic-echo dial -via 127.0.0.1:19452 -name <route-id>.relay.test hello
 package main
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
-	"crypto/rand"
 	"crypto/tls"
-	"crypto/x509"
-	"crypto/x509/pkix"
-	"encoding/pem"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
-	"math/big"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"neuroplast.io/vagus/pkg/pin/pintls"
 )
 
 const alpn = "vagus-echo"
@@ -56,22 +54,15 @@ func run(ctx context.Context, args []string) error {
 func serve(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("serve", flag.ContinueOnError)
 	listen := f.String("listen", "127.0.0.1:4443", "UDP listen address")
-	domain := f.String("domain", "relay.test", "the relay's routing domain: the certificate covers *.<domain>")
-	out := f.String("cert-out", "", "where to write the service's certificate (PEM)")
+	dir := f.String("leaf-dir", "", "the directory vagus connect -leaf-dir keeps the route's leaf in")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
-	if *out == "" {
-		return errors.New("-cert-out required")
+	if *dir == "" {
+		return errors.New("-leaf-dir required")
 	}
-	cert, err := selfSigned("*." + *domain)
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(*out, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}), 0o644); err != nil {
-		return err
-	}
-	ln, err := quic.ListenAddr(*listen, &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{alpn}, MinVersion: tls.VersionTLS13}, nil)
+	leaf := &reloading{dir: *dir}
+	ln, err := quic.ListenAddr(*listen, &tls.Config{GetCertificate: leaf.get, NextProtos: []string{alpn}, MinVersion: tls.VersionTLS13}, nil)
 	if err != nil {
 		return err
 	}
@@ -102,20 +93,12 @@ func dial(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("dial", flag.ContinueOnError)
 	via := f.String("via", "127.0.0.1:19452", "UDP address to send to: the relay's public address")
 	name := f.String("name", "", "the service's name, <route-id>.<domain>, sent as the TLS server name")
-	ca := f.String("ca", "", "the service's certificate (PEM), from serve -cert-out")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
-	if *name == "" || *ca == "" {
-		return errors.New("-name and -ca required")
-	}
-	b, err := os.ReadFile(*ca)
-	if err != nil {
-		return err
-	}
-	roots := x509.NewCertPool()
-	if !roots.AppendCertsFromPEM(b) {
-		return errors.New("invalid certificate PEM")
+	route, _, ok := strings.Cut(*name, ".")
+	if !ok {
+		return errors.New("-name <route-id>.<domain> required")
 	}
 	msg := strings.Join(f.Args(), " ")
 	if msg == "" {
@@ -123,7 +106,10 @@ func dial(ctx context.Context, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	c, err := quic.DialAddr(ctx, *via, &tls.Config{ServerName: *name, RootCAs: roots, NextProtos: []string{alpn}, MinVersion: tls.VersionTLS13}, nil)
+	// The route ID is the pin: the client accepts the service's leaf only if
+	// the route's key signed it, whoever forwards the packets.
+	cfg := pintls.ClientConfig(route, &tls.Config{ServerName: *name, NextProtos: []string{alpn}})
+	c, err := quic.DialAddr(ctx, *via, cfg, nil)
 	if err != nil {
 		return err
 	}
@@ -144,26 +130,35 @@ func dial(ctx context.Context, args []string) error {
 	return nil
 }
 
-func selfSigned(name string) (tls.Certificate, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+// reloading presents the leaf in dir, and reads it again when cert.pem
+// changes, as vagus connect rotates it.
+type reloading struct {
+	dir string
+
+	mu       sync.Mutex
+	modified time.Time
+	cert     *tls.Certificate
+}
+
+func (r *reloading) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	certFile, keyFile := filepath.Join(r.dir, "cert.pem"), filepath.Join(r.dir, "key.pem")
+	info, err := os.Stat(certFile)
 	if err != nil {
-		return tls.Certificate{}, err
+		if r.cert != nil {
+			return r.cert, nil
+		}
+		return nil, err
 	}
-	now := time.Now()
-	tmpl := &x509.Certificate{
-		SerialNumber:          big.NewInt(1),
-		Subject:               pkix.Name{CommonName: name},
-		DNSNames:              []string{name},
-		NotBefore:             now.Add(-time.Minute),
-		NotAfter:              now.Add(24 * time.Hour),
-		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
-		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-		BasicConstraintsValid: true,
-		IsCA:                  true,
+	if r.cert == nil || !info.ModTime().Equal(r.modified) {
+		// A pair caught between the connector's two writes doesn't load: the
+		// last good one is served until the next handshake.
+		if c, err := tls.LoadX509KeyPair(certFile, keyFile); err == nil {
+			r.cert, r.modified = &c, info.ModTime()
+		} else if r.cert == nil {
+			return nil, err
+		}
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		return tls.Certificate{}, err
-	}
-	return tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, nil
+	return r.cert, nil
 }

@@ -127,70 +127,6 @@ func (z *msgChallenge) Msgsize() (s int) {
 }
 
 // DecodeMsg implements msgp.Decodable
-func (z *msgDetails) DecodeMsg(dc *msgp.Reader) (err error) {
-	var field []byte
-	_ = field
-	var zb0001 uint32
-	zb0001, err = dc.ReadMapHeader()
-	if err != nil {
-		err = msgp.WrapError(err)
-		return
-	}
-	if zb0001 > z2c18a699limitMaps {
-		err = msgp.ErrLimitExceeded
-		return
-	}
-	for zb0001 > 0 {
-		zb0001--
-		field, err = dc.ReadMapKeyPtr()
-		if err != nil {
-			err = msgp.WrapError(err)
-			return
-		}
-		switch msgp.UnsafeString(field) {
-		case "body":
-			z.Body, err = dc.ReadBytesLimit(z.Body, 4096)
-			if err == nil && z.Body == nil {
-				z.Body = []byte{}
-			}
-			if err != nil {
-				err = msgp.WrapError(err, "Body")
-				return
-			}
-		default:
-			err = dc.Skip()
-			if err != nil {
-				err = msgp.WrapError(err)
-				return
-			}
-		}
-	}
-	return
-}
-
-// EncodeMsg implements msgp.Encodable
-func (z *msgDetails) EncodeMsg(en *msgp.Writer) (err error) {
-	// map header, size 1
-	// write "body"
-	err = en.Append(0x81, 0xa4, 0x62, 0x6f, 0x64, 0x79)
-	if err != nil {
-		return
-	}
-	err = en.WriteBytes(z.Body)
-	if err != nil {
-		err = msgp.WrapError(err, "Body")
-		return
-	}
-	return
-}
-
-// Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
-func (z *msgDetails) Msgsize() (s int) {
-	s = 1 + 5 + msgp.BytesPrefixSize + len(z.Body)
-	return
-}
-
-// DecodeMsg implements msgp.Decodable
 func (z *msgHello) DecodeMsg(dc *msgp.Reader) (err error) {
 	var field []byte
 	_ = field
@@ -331,6 +267,70 @@ func (z *msgProof) EncodeMsg(en *msgp.Writer) (err error) {
 // Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
 func (z *msgProof) Msgsize() (s int) {
 	s = 1 + 10 + msgp.BytesPrefixSize + len(z.Signature)
+	return
+}
+
+// DecodeMsg implements msgp.Decodable
+func (z *msgStatement) DecodeMsg(dc *msgp.Reader) (err error) {
+	var field []byte
+	_ = field
+	var zb0001 uint32
+	zb0001, err = dc.ReadMapHeader()
+	if err != nil {
+		err = msgp.WrapError(err)
+		return
+	}
+	if zb0001 > z2c18a699limitMaps {
+		err = msgp.ErrLimitExceeded
+		return
+	}
+	for zb0001 > 0 {
+		zb0001--
+		field, err = dc.ReadMapKeyPtr()
+		if err != nil {
+			err = msgp.WrapError(err)
+			return
+		}
+		switch msgp.UnsafeString(field) {
+		case "statement":
+			z.Statement, err = dc.ReadBytesLimit(z.Statement, 4096)
+			if err == nil && z.Statement == nil {
+				z.Statement = []byte{}
+			}
+			if err != nil {
+				err = msgp.WrapError(err, "Statement")
+				return
+			}
+		default:
+			err = dc.Skip()
+			if err != nil {
+				err = msgp.WrapError(err)
+				return
+			}
+		}
+	}
+	return
+}
+
+// EncodeMsg implements msgp.Encodable
+func (z *msgStatement) EncodeMsg(en *msgp.Writer) (err error) {
+	// map header, size 1
+	// write "statement"
+	err = en.Append(0x81, 0xa9, 0x73, 0x74, 0x61, 0x74, 0x65, 0x6d, 0x65, 0x6e, 0x74)
+	if err != nil {
+		return
+	}
+	err = en.WriteBytes(z.Statement)
+	if err != nil {
+		err = msgp.WrapError(err, "Statement")
+		return
+	}
+	return
+}
+
+// Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
+func (z *msgStatement) Msgsize() (s int) {
+	s = 1 + 10 + msgp.BytesPrefixSize + len(z.Statement)
 	return
 }
 

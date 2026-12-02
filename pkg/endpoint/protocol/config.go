@@ -9,8 +9,9 @@ import (
 const RouteLifetime = 2 * time.Minute
 const MaxRoutes = 1024
 
-// MaxDetails bounds the details an endpoint publishes for browsers to fetch.
-const MaxDetails = 4096
+// MaxStatement bounds the statement an endpoint publishes for clients to
+// fetch: pin.MaxStatement.
+const MaxStatement = 4096
 
 // Application error codes a relay closes an endpoint's link with.
 const (
@@ -20,13 +21,17 @@ const (
 	CodeFull quic.ApplicationErrorCode = 3
 )
 
+// CodeBadStatement is the stream error a relay refuses a published statement
+// with: one its route's key didn't sign.
+const CodeBadStatement quic.StreamErrorCode = 1
+
 func Config() *quic.Config {
 	return &quic.Config{
 		EnableDatagrams:         true,
 		InitialPacketSize:       1452,
 		DisablePathMTUDiscovery: true,
 		KeepAlivePeriod:         10 * time.Second,
-		// The packet stream, then one stream per published details.
+		// The packet stream, then one stream per published statement.
 		MaxIncomingStreams:    2,
 		MaxIncomingUniStreams: -1,
 	}

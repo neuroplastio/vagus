@@ -1,0 +1,168 @@
+package relay_test
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/tls"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"testing"
+	"time"
+
+	"github.com/quic-go/quic-go"
+	"neuroplast.io/vagus/pkg/endpoint"
+	"neuroplast.io/vagus/pkg/endpoint/protocol"
+	"neuroplast.io/vagus/pkg/pin"
+	"neuroplast.io/vagus/pkg/relay"
+)
+
+// An endpoint's statement is served to any page on the relay's HTTPS
+// listener, replaced by the next, and gone with the link. A statement another
+// key signed is refused. A second link for a held route is refused by name,
+// and a probe claims nothing.
+func TestStatementsAndHeldRoutes(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	public, control := socket(t), socket(t)
+	relayCert, relayRoots := certificate(t, "control.test")
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		_ = relay.ServeHTTPS(ctx, public, control, "relay.test", relayCert, ln, relay.HTTPSOptions{})
+	}()
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := &tls.Config{ServerName: "control.test", RootCAs: relayRoots}
+	if _, err := endpoint.Probe(ctx, control.LocalAddr().String(), cfg); err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	e, err := endpoint.Dial(ctx, control.LocalAddr().String(), cfg, key, endpoint.ModeStream)
+	if err != nil {
+		t.Fatal(err)
+	}
+	client := http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{ServerName: "control.test", RootCAs: relayRoots}}}
+	defer client.CloseIdleConnections()
+	route := endpoint.RouteID(pub)
+	get := func() (int, string) {
+		t.Helper()
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+ln.Addr().String()+relay.StatementPath+route, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Origin", "https://any.example")
+		res, err := client.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = res.Body.Close() }()
+		if res.Header.Get("Access-Control-Allow-Origin") != "*" {
+			t.Fatal("statements are not open to every page")
+		}
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, string(b)
+	}
+	if code, _ := get(); code != http.StatusNotFound {
+		t.Fatalf("before publishing: %d", code)
+	}
+	leaf := pin.Leaf{NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour)}
+	for _, d := range []string{"first", "second"} {
+		st, err := pin.Sign(key, []pin.Leaf{leaf}, []byte(d))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := e.Publish(ctx, st); err != nil {
+			t.Fatal(err)
+		}
+		if code, body := get(); code != http.StatusOK || body != string(st) {
+			t.Fatalf("published %q, served %d", d, code)
+		}
+	}
+	_, other, _ := ed25519.GenerateKey(rand.Reader)
+	foreign, err := pin.Sign(other, []pin.Leaf{leaf}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := e.Publish(ctx, foreign); !errors.Is(err, endpoint.ErrStatementRefused) {
+		t.Fatalf("another key's statement: %v", err)
+	}
+	if err := e.Publish(ctx, make([]byte, endpoint.MaxStatement+1)); err == nil {
+		t.Fatal("oversize statement published")
+	}
+	if _, err := endpoint.Dial(ctx, control.LocalAddr().String(), cfg, key, endpoint.ModeStream); !errors.Is(err, endpoint.ErrRouteHeld) {
+		t.Fatalf("a second link: %v", err)
+	}
+	if e.RTT() <= 0 {
+		t.Fatal("no RTT")
+	}
+	_ = e.Close()
+	select {
+	case <-e.Done():
+	case <-ctx.Done():
+		t.Fatal("Done stayed open")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if code, _ := get(); code == http.StatusNotFound {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the statement outlived the link")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// The relay checks a statement itself, whatever the connector checked: one
+// another key signed is refused on the wire and never served.
+func TestRelayRefusesForeignStatement(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
+	defer cancel()
+	public, control := socket(t), socket(t)
+	relayCert, relayRoots := certificate(t, "control.test")
+	go func() { _ = relay.Serve(ctx, public, control, "relay.test", relayCert) }()
+	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := quic.DialAddr(ctx, control.LocalAddr().String(), &tls.Config{ServerName: "control.test", RootCAs: relayRoots, NextProtos: []string{protocol.ALPN}, MinVersion: tls.VersionTLS13}, protocol.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	l, err := protocol.Prove(ctx, c, protocol.ModeStream, key, pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = l.Close() }()
+	_, other, _ := ed25519.GenerateKey(rand.Reader)
+	leaf := pin.Leaf{NotBefore: time.Now(), NotAfter: time.Now().Add(time.Hour)}
+	for _, tc := range []struct {
+		name      string
+		statement []byte
+	}{
+		{"another key's", must(pin.Sign(other, []pin.Leaf{leaf}, nil))},
+		{"not a statement", []byte("not a statement")},
+	} {
+		if err := l.Publish(ctx, tc.statement); !errors.Is(err, protocol.ErrStatementRefused) {
+			t.Fatalf("%s: %v", tc.name, err)
+		}
+	}
+	if err := l.Publish(ctx, must(pin.Sign(key, []pin.Leaf{leaf}, nil))); err != nil {
+		t.Fatalf("its own, after refusals: %v", err)
+	}
+}
+
+func must(b []byte, err error) []byte {
+	if err != nil {
+		panic(err)
+	}
+	return b
+}

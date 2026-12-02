@@ -2,8 +2,8 @@ package protocol
 
 // The control messages a connector and a relay exchange. Admission runs on
 // the first stream, which then carries the link's packets in stream mode:
-// hello, challenge, proof, admitted. Each published set of details runs on a
-// stream of its own: details, stored. Ping sends a hello and reads the
+// hello, challenge, proof, admitted. Each published statement runs on a
+// stream of its own: statement, stored. Ping sends a hello and reads the
 // challenge. A stream's position says which message comes next, so a message
 // carries no type of its own.
 //
@@ -35,10 +35,11 @@ type msgProof struct {
 // msgAdmitted says the relay holds the route.
 type msgAdmitted struct{}
 
-// msgDetails replaces what the relay serves browsers for the route.
-type msgDetails struct {
-	Body []byte `msg:"body,limit=4096"`
+// msgStatement replaces the statement the relay serves for the route: the
+// route's signed pin (package pin), which the relay checks before it keeps it.
+type msgStatement struct {
+	Statement []byte `msg:"statement,limit=4096"`
 }
 
-// msgStored says the relay keeps the details.
+// msgStored says the relay keeps the statement.
 type msgStored struct{}

@@ -68,24 +68,28 @@ state="$(mktemp -d)/vagus"
 id=$(./vagus bootstrap -dir "$state")
 ```
 
-Start a relay, the echo service and a connector for it, each on loopback:
+Start a relay, a connector, and the echo service behind it, each on
+loopback. The connector keeps the service's TLS leaf in `$state/leaves`,
+signed by the route's key:
 
 ```sh
 ./vagus relay -public 127.0.0.1:19452 -control 127.0.0.1:19451 \
   -domain relay.test -cert "$state/control.pem" -key "$state/control.key" &
-./quic-echo serve -listen 127.0.0.1:4443 -domain relay.test -cert-out "$state/echo.pem" &
 ./vagus connect -relay localhost:19451 -ca "$state/control.pem" \
-  -identity "$state/endpoint.pem" -backend 127.0.0.1:4443 &
+  -identity "$state/endpoint.pem" -backend 127.0.0.1:4443 -leaf-dir "$state/leaves" &
+./quic-echo serve -listen 127.0.0.1:4443 -leaf-dir "$state/leaves" &
 ```
 
 Send a message through the relay:
 
 ```sh
-./quic-echo dial -via 127.0.0.1:19452 -name "$id.relay.test" -ca "$state/echo.pem" hello
+./quic-echo dial -via 127.0.0.1:19452 -name "$id.relay.test" hello
 ```
 
-It prints `hello`. The client checked the echo service's own certificate,
-which the relay never had. Stop everything with `kill %1 %2 %3`.
+It prints `hello`. The client knew only the name, and accepted the echo
+service's certificate because the route's key signed it: the relay never had
+that key, so it couldn't have answered in the service's place. Stop
+everything with `kill %1 %2 %3`.
 
 Next, the [local setup guide](docs/local-setup.md) attaches your own service,
 and the [self-hosting guide](docs/self-hosting.md) runs a relay on a server.

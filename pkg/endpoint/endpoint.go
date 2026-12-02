@@ -16,6 +16,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"neuroplast.io/vagus/pkg/endpoint/protocol"
+	"neuroplast.io/vagus/pkg/pin"
 )
 
 // Framing modes accepted by Dial.
@@ -34,11 +35,18 @@ var ErrRouteHeld = errors.New("the relay already holds this route")
 // ErrRelayFull is Dial's error when the relay serves no more endpoints.
 var ErrRelayFull = errors.New("the relay holds as many endpoints as it serves")
 
-// MaxDetails bounds what Publish takes.
-const MaxDetails = protocol.MaxDetails
+// MaxStatement bounds what Publish takes.
+const MaxStatement = protocol.MaxStatement
+
+// ErrStatementRefused is Publish's error when the statement isn't signed by
+// this endpoint's key.
+var ErrStatementRefused = protocol.ErrStatementRefused
 
 // Endpoint is an admitted outbound link. Each route is a separate UDP flow.
-type Endpoint struct{ link *protocol.Link }
+type Endpoint struct {
+	link  *protocol.Link
+	route string
+}
 
 // Done is closed when the link ends, by Close, the relay or the network.
 func (e *Endpoint) Done() <-chan struct{} { return e.link.Conn().Context().Done() }
@@ -49,12 +57,16 @@ func (e *Endpoint) Err() error { return context.Cause(e.link.Conn().Context()) }
 // RTT is the link's smoothed round-trip time to the relay.
 func (e *Endpoint) RTT() time.Duration { return e.link.Conn().ConnectionStats().SmoothedRTT }
 
-// Publish replaces the details the relay serves browsers for this route, at
-// GET /v1/details/<route ID> on its admission origin. They are opaque to the
-// relay: an endpoint signs what a browser should trust. At most MaxDetails
-// bytes. Publish again after a reconnect.
-func (e *Endpoint) Publish(ctx context.Context, details []byte) error {
-	return e.link.Publish(ctx, details)
+// Publish replaces the statement the relay serves for this route at
+// GET /v1/statements/<route ID> on its HTTPS listener: the pin a client checks
+// the service's certificate against (package pin's Keyring.Statement). It
+// must be signed by this endpoint's key; the relay refuses any other.
+// Publish again after a reconnect, and whenever the Keyring rotates.
+func (e *Endpoint) Publish(ctx context.Context, statement []byte) error {
+	if _, err := pin.Open(statement, e.route); err != nil {
+		return fmt.Errorf("%w: %w", ErrStatementRefused, err)
+	}
+	return e.link.Publish(ctx, statement)
 }
 
 // Probe measures the round trip to a relay's control address: a QUIC
@@ -119,7 +131,7 @@ func Dial(ctx context.Context, address string, config *tls.Config, signer crypto
 		_ = c.CloseWithError(1, "admission failed")
 		return nil, err
 	}
-	return &Endpoint{l}, nil
+	return &Endpoint{link: l, route: protocol.RouteID(key)}, nil
 }
 
 func (e *Endpoint) Close() error { return e.link.Close() }

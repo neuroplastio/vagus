@@ -18,6 +18,7 @@ import (
 
 	"github.com/quic-go/quic-go"
 	"neuroplast.io/vagus/pkg/endpoint/protocol"
+	"neuroplast.io/vagus/pkg/pin"
 )
 
 const (
@@ -54,8 +55,8 @@ func (p packet) release() {
 
 type connector struct {
 	outbound chan packet
-	// details are what the endpoint last published, nil before it has.
-	details atomic.Pointer[[]byte]
+	// statement is what the endpoint last published, nil before it has.
+	statement atomic.Pointer[[]byte]
 }
 
 type route struct {
@@ -81,6 +82,7 @@ func (o *opening) release() {
 
 type router struct {
 	issuer          *issuer
+	statementRate   limiter
 	mu              sync.RWMutex
 	endpoints       map[string]*connector
 	byPeer          map[netip.AddrPort]*route
@@ -129,7 +131,7 @@ func serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketCon
 	if err != nil {
 		return err
 	}
-	r := &router{issuer: admission, endpoints: make(map[string]*connector), byPeer: make(map[netip.AddrPort]*route), byID: make(map[uint32]*route), pending: make(map[netip.AddrPort]*opening), pendingBySource: make(map[netip.Prefix]int), udp: public, suffix: "." + suffix}
+	r := &router{issuer: admission, endpoints: make(map[string]*connector), byPeer: make(map[netip.AddrPort]*route), byID: make(map[uint32]*route), pending: make(map[netip.AddrPort]*opening), pendingBySource: make(map[netip.Prefix]int), udp: public, suffix: "." + suffix, statementRate: newLimiter(statementsPerMinute)}
 	ctx, cancel := context.WithCancelCause(ctx)
 	var wg sync.WaitGroup
 	defer func() {
@@ -241,12 +243,20 @@ func (r *router) hold(ctx context.Context, c *quic.Conn) {
 	if l.Confirm() != nil {
 		return
 	}
-	// The endpoint publishes details for browsers on streams of their own.
+	// The endpoint publishes its statement on streams of their own. The relay
+	// keeps only one the route's key signed, so what it serves is the route's.
 	sendWG.Add(1)
 	go func() {
 		defer sendWG.Done()
+		keep := func(b []byte) error {
+			if _, err := pin.Open(b, id); err != nil {
+				return err
+			}
+			attached.statement.Store(&b)
+			return nil
+		}
 		for {
-			err := protocol.AcceptDetails(c.Context(), c, func(b []byte) { attached.details.Store(&b) })
+			err := protocol.AcceptStatement(c.Context(), c, keep)
 			if err != nil && c.Context().Err() != nil {
 				return
 			}
@@ -507,6 +517,7 @@ func (r *router) expireRoutes(ctx context.Context) {
 			return
 		case now := <-ticker.C:
 			r.mu.Lock()
+			r.statementRate.expire(now)
 			if r.issuer != nil {
 				r.issuer.expire(now)
 			}
