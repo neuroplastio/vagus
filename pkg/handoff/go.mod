@@ -1,3 +1,3 @@
-module neuroplast.io/web-derp/pkg/handoff
+module neuroplast.io/vagus/pkg/handoff
 
 go 1.26.0

@@ -37,6 +37,6 @@ func turnstile(secret string, client *http.Client) func(context.Context, string,
 			CData    string `json:"cdata"`
 		}
 		u, err := url.Parse(origin)
-		return err == nil && res.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(res.Body, 16384)).Decode(&v) == nil && v.Success && strings.EqualFold(v.Hostname, u.Hostname()) && v.Action == "web_derp_route" && v.CData == endpoint
+		return err == nil && res.StatusCode == http.StatusOK && json.NewDecoder(io.LimitReader(res.Body, 16384)).Decode(&v) == nil && v.Success && strings.EqualFold(v.Hostname, u.Hostname()) && v.Action == "vagus_route" && v.CData == endpoint
 	}
 }

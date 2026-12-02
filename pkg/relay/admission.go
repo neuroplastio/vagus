@@ -240,7 +240,7 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if req.Method == http.MethodOptions {
 		w.Header().Set("Access-Control-Allow-Methods", "POST")
-		w.Header().Set("Access-Control-Allow-Headers", "Web-Derp-Challenge")
+		w.Header().Set("Access-Control-Allow-Headers", "Vagus-Challenge")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -266,7 +266,7 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	var token string
 	if i.Verify != nil {
-		token = req.Header.Get("Web-Derp-Challenge")
+		token = req.Header.Get("Vagus-Challenge")
 		if len(token) == 0 || len(token) > 2048 {
 			w.WriteHeader(http.StatusForbidden)
 			return

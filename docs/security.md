@@ -1,26 +1,26 @@
 # Security and threat model
 
-This document defines the trust boundaries, cryptographic controls, threat model, and residual risks of `web-derp`.
+This document defines the trust boundaries, cryptographic controls, threat model, and residual risks of `vagus`.
 
 [Browser route admission](admission.md) adds relay-configured origin checks, temporary hostnames, source limits and optional Turnstile verification.
 
 ## Security goals and non-goals
 
-`web-derp` is designed to expose a private or NATed QUIC v1 or v2 service through a public UDP relay with three core properties:
+`vagus` is designed to expose a private or NATed QUIC v1 or v2 service through a public UDP relay with three core properties:
 
 1. **End-to-end application confidentiality and authenticity:** Application TLS terminates strictly at the backend service. The relay never holds the backend's TLS private key and cannot decrypt application payloads.
 2. **Cryptographic route ownership:** An endpoint's public hostname (`<route-id>.<domain>`) is derived from its Ed25519 public key and claimed via a channel-bound challenge-response proof.
-3. **Strict backend blast-radius isolation:** `web-derp connect` forwards traffic only to a single, operator-configured UDP address (`-backend`). The relay cannot instruct a connector to reach arbitrary internal hosts or ports.
+3. **Strict backend blast-radius isolation:** `vagus connect` forwards traffic only to a single, operator-configured UDP address (`-backend`). The relay cannot instruct a connector to reach arbitrary internal hosts or ports.
 
 **Explicit non-goals:**
 
 - **Metadata privacy / traffic-analysis resistance:** The relay observes SNI hostnames, IP addresses, UDP ports, packet sizes, and timing.
 - **Application authorization or pairing:** Client authentication, browser pairing, URL routing, and certificate distribution or WebTransport hash pinning belong to the backend application.
-- **Relay-side endpoint allowlisting:** `web-derp relay` verifies that a connector owns the Ed25519 key for the route ID it claims, not whether that key is authorized to use the relay.
+- **Relay-side endpoint allowlisting:** `vagus relay` verifies that a connector owns the Ed25519 key for the route ID it claims, not whether that key is authorized to use the relay.
 
 ## Trust boundaries and TLS separation
 
-`web-derp` maintains two independent TLS 1.3 connections with separate certificates and trust roots:
+`vagus` maintains two independent TLS 1.3 connections with separate certificates and trust roots:
 
 ```mermaid
 flowchart LR
@@ -28,12 +28,12 @@ flowchart LR
         c_app["Application TLS 1.3<br/>verifies backend cert<br/>or WebTransport hash"]
     end
 
-    subgraph RelaySide["web-derp relay"]
+    subgraph RelaySide["vagus relay"]
         r_pub["Public UDP socket<br/>reads QUIC Initial SNI<br/>(version-specific public salt)"]
-        r_ctrl["Control QUIC/TLS 1.3<br/>ALPN: web-derp/1<br/>terminates control TLS"]
+        r_ctrl["Control QUIC/TLS 1.3<br/>ALPN: vagus/1<br/>terminates control TLS"]
     end
 
-    subgraph EndpointSide["web-derp connect"]
+    subgraph EndpointSide["vagus connect"]
         e_ctrl["Control QUIC/TLS 1.3<br/>verifies relay cert<br/>signs Ed25519 proof"]
         e_udp["Per-client UDP sockets<br/>fixed -backend only"]
     end
@@ -51,9 +51,9 @@ flowchart LR
 
 | Property | Application TLS (client ↔ backend) | Control TLS (connector ↔ relay) |
 | --- | --- | --- |
-| Termination points | Client and backend QUIC service | `web-derp connect` and `web-derp relay` |
+| Termination points | Client and backend QUIC service | `vagus connect` and `vagus relay` |
 | Minimum TLS version | Controlled by client and backend | TLS 1.3 (`tls.VersionTLS13`) |
-| ALPN | Controlled by application (e.g. `h3`) | `web-derp/1` |
+| ALPN | Controlled by application (e.g. `h3`) | `vagus/1` |
 | Server authentication | Backend certificate or WebTransport leaf hash | Relay `-cert` / `-key`, verified via system roots or `-ca` |
 | Client / endpoint authentication | Controlled by application | Ed25519 challenge-response bound to TLS exporter |
 
@@ -63,11 +63,11 @@ flowchart LR
 | --- | --- | --- |
 | Backend TLS private key | Backend service only | Authenticates the service to clients and protects inner QUIC payloads end-to-end. Never shared with `relay` or `connect`. |
 | Endpoint Ed25519 identity (`endpoint.pem`) | Connector host (`0600` PKCS#8 PEM; `bootstrap` dir `0700`) | Derives `<route-id>` as lowercase unpadded base32 of `SHA-256(pubKey)`. Proves route ownership during admission without a central registry. |
-| Relay control TLS key (`control.key` / `control.pem`) | Relay host | Authenticates `-control` to connectors over TLS 1.3 (`ALPN: web-derp/1`). Connectors verify against system roots or `-ca`. |
+| Relay control TLS key (`control.key` / `control.pem`) | Relay host | Authenticates `-control` to connectors over TLS 1.3 (`ALPN: vagus/1`). Connectors verify against system roots or `-ca`. |
 
 ### Channel-bound admission
 
-During admission (`pkg/endpoint/protocol`), the relay sends a fresh 32-byte random nonce from `crypto/rand`. Both sides derive a 32-byte transcript via TLS 1.3 `ExportKeyingMaterial` with label `"EXPORTER-web-derp-admission-" + mode` (`stream` or `datagram`) and context `nonce`. The connector signs this transcript with Ed25519.
+During admission (`pkg/endpoint/protocol`), the relay sends a fresh 32-byte random nonce from `crypto/rand`. Both sides derive a 32-byte transcript via TLS 1.3 `ExportKeyingMaterial` with label `"EXPORTER-vagus-admission-" + mode` (`stream` or `datagram`) and context `nonce`. The connector signs this transcript with Ed25519.
 
 Binding the proof to the active TLS session, nonce, and framing mode prevents:
 
@@ -75,13 +75,13 @@ Binding the proof to the active TLS session, nonce, and framing mode prevents:
 - Forwarding an endpoint's proof across a MitM relay connection
 - Downgrading or switching the framing mode (`stream` vs. `datagram`) in transit
 
-See [Protocol](protocol.md#control-connection-and-admission-web-derp1) for the exact handshake sequence and wire encoding.
+See [Protocol](protocol.md#control-connection-and-admission-vagus1) for the exact handshake sequence and wire encoding.
 
 ## Threat model
 
 ### 1. Compromised or honest-but-curious relay
 
-**Capabilities:** Full control over `web-derp relay`, its control TLS key, and all UDP packets traversing `-public` and `-control`.
+**Capabilities:** Full control over `vagus relay`, its control TLS key, and all UDP packets traversing `-public` and `-control`.
 
 - **What the relay can observe:**
   - Client SNI hostnames (`<route-id>.<domain>`), because QUIC Initial packets use the public salt specified for their version.
@@ -105,7 +105,7 @@ See [Protocol](protocol.md#control-connection-and-admission-web-derp1) for the e
   - Passive observers can read the QUIC Initial SNI and traffic metadata, the same as any non-ECH QUIC connection. Inner payloads remain protected by application TLS 1.3.
   - Active attackers injecting forged packets fail inner QUIC authentication, though spoofed UDP Initial packets from many source tuples can compete for the relay's pending-flight and route tables (see DoS below).
 - **Connector ↔ relay path:**
-  - Protected by TLS 1.3 (`ALPN: web-derp/1`). Connectors verify the relay certificate against system roots or `-ca`, blocking passive decryption and active MitM on the control tunnel.
+  - Protected by TLS 1.3 (`ALPN: vagus/1`). Connectors verify the relay certificate against system roots or `-ca`, blocking passive decryption and active MitM on the control tunnel.
   - Passing `-ca` replaces the system root pool for that connection with the provided PEM bundle.
 
 ### 3. Unauthorized endpoint connecting to `-control`
@@ -136,11 +136,11 @@ Built-in bounds in `pkg/relay` and `pkg/endpoint/protocol` limit per-packet work
 
 ### 5. Compromised endpoint identity key (`endpoint.pem`)
 
-**Capabilities:** Attacker obtains the Ed25519 private key file used by `web-derp connect` or `endpoint.Dial`.
+**Capabilities:** Attacker obtains the Ed25519 private key file used by `vagus connect` or `endpoint.Dial`.
 
 - **Impact:** While the legitimate connector remains connected, the relay rejects duplicate active registrations for the same `RouteID`. Once the legitimate connector disconnects, the attacker can claim `<route-id>.<domain>` and either drop traffic or route clients to an attacker-controlled server.
 - **Defense in depth:** Clients validating the backend's independent application TLS certificate (or WebTransport leaf hash) still reject an attacker's backend—preventing silent interception.
-- **Recovery:** Generate a new Ed25519 identity with `web-derp keygen`, update the service hostname and application certificate, and retire the compromised key.
+- **Recovery:** Generate a new Ed25519 identity with `vagus keygen`, update the service hostname and application certificate, and retire the compromised key.
 
 ### 6. Client source-tuple assumptions
 
@@ -148,7 +148,7 @@ Because return routing maps clients by UDP `IP:port`, an attacker sharing a NAT 
 
 ## Security checklist for operators and developers
 
-- **Keep certificates strictly separate:** Never reuse `web-derp bootstrap` certificates outside localhost development, and never configure application clients to trust the relay's `control.pem`.
+- **Keep certificates strictly separate:** Never reuse `vagus bootstrap` certificates outside localhost development, and never configure application clients to trust the relay's `control.pem`.
 - **Protect private keys:** Keep `endpoint.pem` and `control.key` readable only by their service user (`0600`). Ensure `.pem` and `.key` files are never committed to version control.
 - **Restrict `-control` for private relays:** Firewall `-control` to authorized connector hosts if you do not want arbitrary Ed25519 endpoints registering routes on your relay.
 - **Bind `-backend` narrowly:** Point `-backend` at loopback (`127.0.0.1:<port>`) or a tightly scoped local interface serving only the intended QUIC application.

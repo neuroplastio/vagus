@@ -1,25 +1,25 @@
 # Browser integration (TinyGo Wasm, JavaScript, and TypeScript)
 
-`pkg/browser` provides a lightweight WebTransport client for browser applications talking to a QUIC/WebTransport backend routed through `web-derp`. It ships two layers in one standalone module (`neuroplast.io/web-derp/pkg/browser`, zero third-party Go dependencies):
+`pkg/browser` provides a lightweight WebTransport client for browser applications talking to a QUIC/WebTransport backend routed through `vagus`. It ships two layers in one standalone module (`neuroplast.io/vagus/pkg/browser`, zero third-party Go dependencies):
 
 - **JavaScript / TypeScript bridge** (`pkg/browser/web/client.mjs` + `client.d.mts`): Wraps the browser's native `WebTransport` API with optional SHA-256 certificate pinning and `AbortSignal` handshake cancellation. Can be used directly from JS/TS or installed as the bridge for Go/TinyGo Wasm.
 - **Go / TinyGo Wasm package** (`pkg/browser`, `//go:build js && wasm`): Exposes idiomatic `Dial`, `Session`, and `Stream` (`io.ReadWriteCloser` + `CloseWrite`) over the JS bridge.
 
 ## End-to-end architecture
 
-The browser owns the QUIC and TLS 1.3 handshake to your backend's public route (`https://<route-id>.<domain>/...`). When using TinyGo or Go Wasm, `pkg/browser` calls `globalThis.webDerpDial` (installed by `web/client.mjs`) to construct the browser's `WebTransport` session and bridges `ReadableStream` / `WritableStream` into a Go `Stream`.
+The browser owns the QUIC and TLS 1.3 handshake to your backend's public route (`https://<route-id>.<domain>/...`). When using TinyGo or Go Wasm, `pkg/browser` calls `globalThis.vagusDial` (installed by `web/client.mjs`) to construct the browser's `WebTransport` session and bridges `ReadableStream` / `WritableStream` into a Go `Stream`.
 
 ```mermaid
 flowchart LR
     subgraph Browser["Browser (secure context: HTTPS or localhost)"]
         wasm["Go / TinyGo Wasm<br/>pkg/browser<br/>Dial, Session, Stream"]
-        bridge["web/client.mjs<br/>install() -> webDerpDial<br/>dial(url, options)"]
+        bridge["web/client.mjs<br/>install() -> vagusDial<br/>dial(url, options)"]
         wt["Native WebTransport<br/>QUIC v1/v2 + TLS 1.3"]
     end
 
     subgraph Network["Relay & connector"]
-        relay["web-derp relay<br/>reads Initial SNI"]
-        conn["web-derp connect<br/>or pkg/endpoint"]
+        relay["vagus relay<br/>reads Initial SNI"]
+        conn["vagus connect<br/>or pkg/endpoint"]
     end
 
     subgraph Backend["Backend service"]
@@ -29,7 +29,7 @@ flowchart LR
     wasm -- "syscall/js" --> bridge
     bridge -- "new WebTransport" --> wt
     wt -- "UDP (QUIC)" --> relay
-    conn -- "Outbound QUIC (web-derp/1)" --> relay
+    conn -- "Outbound QUIC (vagus/1)" --> relay
     conn -- "Local UDP" --> h3
 ```
 
@@ -37,10 +37,10 @@ flowchart LR
 
 | Path | Role |
 | --- | --- |
-| `pkg/browser/go.mod` | Standalone Go module (`neuroplast.io/web-derp/pkg/browser`, Go 1.27.4, stdlib only) |
+| `pkg/browser/go.mod` | Standalone Go module (`neuroplast.io/vagus/pkg/browser`, Go 1.27.4, stdlib only) |
 | `pkg/browser/client_js.go` | `Dial`, `Session` (`OpenStream`, `Close`), promise observation, `AbortController` wiring |
 | `pkg/browser/stream_js.go` | `Stream` (`Read`, `Write`, `CloseWrite`, `Close`) implementing `io.ReadWriteCloser` |
-| `pkg/browser/web/client.mjs` | ESM bridge exporting `dial` and `install` (`globalThis.webDerpDial`) |
+| `pkg/browser/web/client.mjs` | ESM bridge exporting `dial` and `install` (`globalThis.vagusDial`) |
 | `pkg/browser/web/client.d.mts` | TypeScript declarations for `client.mjs` |
 | `pkg/browser/web/client.test.mjs` | Node built-in test suite (`node --test`) for the JS bridge |
 | `pkg/browser/example/main.go` | Runnable TinyGo/Go Wasm echo client opening two streams on one session |
@@ -48,7 +48,7 @@ flowchart LR
 
 ## End-to-end local setup
 
-This walkthrough connects all four pieces on one machine: a WebTransport backend, `web-derp relay` + `web-derp connect`, the TinyGo Wasm example built with `client.mjs`, and Chromium.
+This walkthrough connects all four pieces on one machine: a WebTransport backend, `vagus relay` + `vagus connect`, the TinyGo Wasm example built with `client.mjs`, and Chromium.
 
 ### Prerequisites
 
@@ -71,9 +71,9 @@ Bootstrap local relay credentials and start `relay` and `connect` pointing at yo
 
 ```sh
 state="$(mktemp -d)/local"
-id=$(./web-derp bootstrap -dir "$state")
+id=$(./vagus bootstrap -dir "$state")
 
-./web-derp relay \
+./vagus relay \
   -public 127.0.0.1:19452 \
   -control 127.0.0.1:19451 \
   -domain relay.test \
@@ -81,7 +81,7 @@ id=$(./web-derp bootstrap -dir "$state")
   -key "$state/control.key" &
 relay_pid=$!
 
-./web-derp connect \
+./vagus connect \
   -relay 127.0.0.1:19451 \
   -ca "$state/control.pem" \
   -identity "$state/endpoint.pem" \
@@ -140,11 +140,11 @@ The example Wasm app opens one WebTransport session, sends `"first stream"` and 
 
 ### 1. Add the standalone module
 
-For a local checkout during development, add the module requirement and replacement in your consuming Go module, add `import "neuroplast.io/web-derp/pkg/browser"`, and run `go mod tidy`:
+For a local checkout during development, add the module requirement and replacement in your consuming Go module, add `import "neuroplast.io/vagus/pkg/browser"`, and run `go mod tidy`:
 
 ```sh
-go mod edit -require=neuroplast.io/web-derp/pkg/browser@v0.0.0
-go mod edit -replace=neuroplast.io/web-derp/pkg/browser=/absolute/path/to/web-derp/pkg/browser
+go mod edit -require=neuroplast.io/vagus/pkg/browser@v0.0.0
+go mod edit -replace=neuroplast.io/vagus/pkg/browser=/absolute/path/to/vagus/pkg/browser
 ```
 
 `pkg/browser` has no third-party Go dependencies and builds with `//go:build js && wasm`.
@@ -158,7 +158,7 @@ Copy `pkg/browser/web/client.mjs` and the matching `wasm_exec.js` into your stat
 <script type="module">
   import { install } from "./client.mjs";
 
-  install(); // defines globalThis.webDerpDial before Go/TinyGo starts
+  install(); // defines globalThis.vagusDial before Go/TinyGo starts
   const go = new Go();
   const { instance } = await WebAssembly.instantiateStreaming(
     fetch("./app.wasm"),
@@ -170,7 +170,7 @@ Copy `pkg/browser/web/client.mjs` and the matching `wasm_exec.js` into your stat
 
 **Important boot-order and toolchain rules:**
 
-- **Call `install()` before `go.run(instance)`:** `browser.Dial` looks up `globalThis.webDerpDial` and returns an error if `install()` was not called first.
+- **Call `install()` before `go.run(instance)`:** `browser.Dial` looks up `globalThis.vagusDial` and returns an error if `install()` was not called first.
 - **Match `wasm_exec.js` to your compiler:**
   - **TinyGo (recommended for size):** Copy `$(tinygo env TINYGOROOT)/targets/wasm_exec.js` and build with:
 
@@ -200,7 +200,7 @@ import (
 	"syscall/js"
 	"time"
 
-	"neuroplast.io/web-derp/pkg/browser"
+	"neuroplast.io/vagus/pkg/browser"
 )
 
 func sendRequest(url string, pin *[32]byte, request []byte) ([]byte, error) {
@@ -244,7 +244,7 @@ func attachButton(btn js.Value, url string, pin *[32]byte) {
 ### Go API reference (`pkg/browser`)
 
 ```go
-package browser // import "neuroplast.io/web-derp/pkg/browser"
+package browser // import "neuroplast.io/vagus/pkg/browser"
 
 func Dial(ctx context.Context, url string, certificateHashes [][32]byte) (*Session, error)
 func DialAdmitted(ctx context.Context, url string, certificateHashes [][32]byte, admissionURL string) (*Session, error)

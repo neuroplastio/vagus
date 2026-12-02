@@ -1,10 +1,10 @@
 # Operations
 
-This guide covers deploying `web-derp relay` on a public host, running `web-derp connect` beside private backends, managing certificates and identities, and understanding runtime limits.
+This guide covers deploying `vagus relay` on a public host, running `vagus connect` beside private backends, managing certificates and identities, and understanding runtime limits.
 
 ## Deployment topology
 
-A production deployment runs `web-derp relay` on a host with a public IP address and two reachable UDP ports, while each backend host runs `web-derp connect` alongside its QUIC application.
+A production deployment runs `vagus relay` on a host with a public IP address and two reachable UDP ports, while each backend host runs `vagus connect` alongside its QUIC application.
 
 ```mermaid
 flowchart TB
@@ -13,11 +13,11 @@ flowchart TB
     end
 
     subgraph RelayHost["Public relay host"]
-        relay["web-derp relay<br/>-public 0.0.0.0:443<br/>-control 0.0.0.0:19451<br/>-domain relay.example.com"]
+        relay["vagus relay<br/>-public 0.0.0.0:443<br/>-control 0.0.0.0:19451<br/>-domain relay.example.com"]
     end
 
     subgraph PrivateNet["Private / NATed host"]
-        conn["web-derp connect<br/>-relay control.relay.example.com:19451<br/>-backend 127.0.0.1:4443"]
+        conn["vagus connect<br/>-relay control.relay.example.com:19451<br/>-backend 127.0.0.1:4443"]
         svc["Backend QUIC service<br/>127.0.0.1:4443<br/>(holds service TLS key)"]
     end
 
@@ -38,7 +38,7 @@ docker compose build relay
 docker compose up -d --no-build --pull never relay
 ```
 
-Issue the control certificate for the DNS name connectors dial. Grant the container UID read access to each mounted key (taking user namespace mappings into account for rootless engines). Mount the individual files read-only. Generate development credentials on the host with `web-derp bootstrap`. Its localhost certificate is for local testing. The distroless runtime runs the relay and connector directly.
+Issue the control certificate for the DNS name connectors dial. Grant the container UID read access to each mounted key (taking user namespace mappings into account for rootless engines). Mount the individual files read-only. Generate development credentials on the host with `vagus bootstrap`. Its localhost certificate is for local testing. The distroless runtime runs the relay and connector directly.
 
 The example maps host UDP 443 to container UDP 19452 for clients, and host UDP 19451 to container UDP 19451 for connectors. Override `PUBLIC_PORT` and `CONTROL_PORT` if needed. For [browser admission](admission.md), set `ADMISSION_ORIGINS` and uncomment the HTTPS port mapping in the same file. A home relay behind NAT needs port forwarding and wildcard DNS. A home connector needs outbound UDP only.
 
@@ -52,7 +52,7 @@ docker compose build connector
 docker compose up -d --no-build --pull never connector
 ```
 
-Compose tags local image builds as `web-derp:local`. The release workflow publishes the Linux amd64 executable through the signed `web-derp/dev` channel on `pkg.neuroplast.io`. Host deployments install a specific commit from that channel with the organization's pinned release signing key. The server container only needs its control key and certificate. The private application TLS key stays with the backend.
+Compose tags local image builds as `vagus:local`. The release workflow publishes the Linux amd64 executable through the signed `vagus/dev` channel on `pkg.neuroplast.io`. Host deployments install a specific commit from that channel with the organization's pinned release signing key. The server container only needs its control key and certificate. The private application TLS key stays with the backend.
 
 [Browser route admission](admission.md) adds relay-configured origin checks, temporary hostnames, source limits and optional Turnstile verification.
 
@@ -62,18 +62,18 @@ Compose tags local image builds as `web-derp:local`. The release workflow publis
 2. **Wildcard routing domain (`A` / `AAAA`):** Create a wildcard record under your `-domain` suffix (for example `*.relay.example.com`) pointing to the same relay host. Clients connect to `<route-id>.relay.example.com`.
 3. **Firewall / UDP reachability:**
    - Allow inbound UDP to the relay's `-public` port (for example `443` for standard HTTP/3 and WebTransport clients, or any chosen UDP port).
-   - Allow inbound UDP to the relay's `-control` port from hosts running `web-derp connect`.
-   - Backend hosts require **no inbound ports**—`web-derp connect` initiates the outbound QUIC connection to `-relay`.
+   - Allow inbound UDP to the relay's `-control` port from hosts running `vagus connect`.
+   - Backend hosts require **no inbound ports**—`vagus connect` initiates the outbound QUIC connection to `-relay`.
 4. **Domain formatting:** `-domain` must be a DNS suffix without a port, spaces, colons, slashes, or `*` characters. Any trailing dot is stripped and the suffix is matched case-insensitively.
 
 ## Certificates and identities
 
 Keep the two certificate roles separate (see [Security and threat model](security.md) for the full trust boundary and threat analysis):
 
-- **Relay control certificate (`-cert`, `-key`):** Authenticates `web-derp relay` to `web-derp connect` over TLS 1.3 (`ALPN: web-derp/1`).
+- **Relay control certificate (`-cert`, `-key`):** Authenticates `vagus relay` to `vagus connect` over TLS 1.3 (`ALPN: vagus/1`).
   - Use a publicly trusted certificate (such as Let's Encrypt) for `control.relay.example.com` so `connect` can verify it with system roots (no `-ca` flag needed), **or** issue a certificate from a private CA and distribute the CA PEM to connectors via `-ca`.
-  - Reloading a rotated certificate currently requires restarting `web-derp relay`.
-- **Endpoint identity (`-identity`):** An Ed25519 private key in PKCS#8 `PRIVATE KEY` PEM format generated once via `web-derp keygen -out /path/to/endpoint.pem` (mode `0600`).
+  - Reloading a rotated certificate currently requires restarting `vagus relay`.
+- **Endpoint identity (`-identity`):** An Ed25519 private key in PKCS#8 `PRIVATE KEY` PEM format generated once via `vagus keygen -out /path/to/endpoint.pem` (mode `0600`).
   - Back up this file if you need a stable `<route-id>.<domain>` hostname; the DNS label is derived directly from the public key.
   - Protect it as a secret: anyone holding the private key can claim that route ID on any relay once the legitimate connector disconnects.
 - **Backend application certificate:** Managed entirely by your backend QUIC service. Clients validate it end-to-end against `<route-id>.<domain>` (or a WebTransport certificate hash).
@@ -82,7 +82,7 @@ Keep the two certificate roles separate (see [Security and threat model](securit
 
 All subcommands accept `-h` for flag help and exit cleanly on `SIGINT` or `SIGTERM`.
 
-### `web-derp relay`
+### `vagus relay`
 
 Starts the public QUIC v1/v2 SNI router and the control listener for connectors.
 
@@ -100,7 +100,7 @@ Starts the public QUIC v1/v2 SNI router and the control listener for connectors.
 | `-admission-rate` | `0` *(default 30)* | Admission attempts per minute per IPv4 address or IPv6 `/64` |
 | `-turnstile-secret-file` | *(optional)* | Path to Cloudflare Turnstile secret file requiring challenge verification |
 
-### `web-derp connect`
+### `vagus connect`
 
 Dials the relay control port (15-second dial timeout), completes Ed25519 admission, writes `admitted <route-id>` to stderr, and forwards UDP traffic to a single fixed backend address until disconnected or signaled.
 
@@ -112,7 +112,7 @@ Dials the relay control port (15-second dial timeout), completes Ed25519 admissi
 | `-ca` | *(system roots)* | Custom PEM root certificate replacing system roots for control TLS verification |
 | `-mode` | `stream` | Tunnel framing mode: `stream` or `datagram` |
 
-### `web-derp keygen`
+### `vagus keygen`
 
 Generates a new Ed25519 PKCS#8 `PRIVATE KEY` PEM file (`0600`), refuses to overwrite an existing path, and prints the route ID to stdout.
 
@@ -120,7 +120,7 @@ Generates a new Ed25519 PKCS#8 `PRIVATE KEY` PEM file (`0600`), refuses to overw
 | --- | --- | --- |
 | `-out` | *(required)* | Path for the new identity PEM file |
 
-### `web-derp bootstrap`
+### `vagus bootstrap`
 
 Creates a new `0700` directory (failing if it already exists), generates `endpoint.pem` (`0600`) and a 7-day self-signed `control.key` (`0600`) / `control.pem` for `localhost`, `127.0.0.1`, and `::1`, and prints the route ID to stdout. Intended for local development only.
 
@@ -130,7 +130,7 @@ Creates a new `0700` directory (failing if it already exists), generates `endpoi
 
 ## Choosing a framing mode
 
-Select the tunnel mode on `web-derp connect` with `-mode`:
+Select the tunnel mode on `vagus connect` with `-mode`:
 
 | Aspect | `-mode stream` (default) | `-mode datagram` |
 | --- | --- | --- |
@@ -144,28 +144,28 @@ Select the tunnel mode on `web-derp connect` with `-mode`:
 
 ## Supervision and lifecycle
 
-- **No built-in reconnect loop:** When the held control connection drops or encounters a fatal write error, `web-derp connect` exits with a non-zero status and the relay immediately removes the endpoint and all of its active routes.
+- **No built-in reconnect loop:** When the held control connection drops or encounters a fatal write error, `vagus connect` exits with a non-zero status and the relay immediately removes the endpoint and all of its active routes.
 - **Supervise with a service manager:** Run both `relay` and `connect` under systemd (or another supervisor) with automatic restarts. Because `connect` reads a persistent `-identity` file, it reclaims the exact same `<route-id>.<domain>` hostname upon reconnecting.
 - **Single active connector per route ID:** The relay rejects a second concurrent connection claiming an already-admitted route ID. Wait for a stale connection to close (the outer link sends QUIC keepalives every 10 seconds) or stop the old connector before starting a replacement with the same identity.
 - **Graceful shutdown:** Sending `SIGINT` or `SIGTERM` cancels the root context, closes sockets cleanly, and closes active control links with `"relay stopped"`.
 
 ### Example systemd units
 
-Relay unit (`/etc/systemd/system/web-derp-relay.service`):
+Relay unit (`/etc/systemd/system/vagus-relay.service`):
 
 ```ini
 [Unit]
-Description=web-derp QUIC relay
+Description=vagus QUIC relay
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/web-derp relay \
+ExecStart=/usr/local/bin/vagus relay \
   -public 0.0.0.0:443 \
   -control 0.0.0.0:19451 \
   -domain relay.example.com \
-  -cert /etc/web-derp/control.pem \
-  -key /etc/web-derp/control.key
+  -cert /etc/vagus/control.pem \
+  -key /etc/vagus/control.key
 Restart=on-failure
 RestartSec=2s
 AmbientCapabilities=CAP_NET_BIND_SERVICE
@@ -174,18 +174,18 @@ AmbientCapabilities=CAP_NET_BIND_SERVICE
 WantedBy=multi-user.target
 ```
 
-Connector unit (`/etc/systemd/system/web-derp-connect.service`):
+Connector unit (`/etc/systemd/system/vagus-connect.service`):
 
 ```ini
 [Unit]
-Description=web-derp backend connector
+Description=vagus backend connector
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-ExecStart=/usr/local/bin/web-derp connect \
+ExecStart=/usr/local/bin/vagus connect \
   -relay control.relay.example.com:19451 \
-  -identity /etc/web-derp/endpoint.pem \
+  -identity /etc/vagus/endpoint.pem \
   -backend 127.0.0.1:4443
 Restart=always
 RestartSec=2s
@@ -223,7 +223,7 @@ Because the relay tracks return paths by client UDP `IP:port` and selects endpoi
 
 ### Logging
 
-- `web-derp connect` writes `admitted <route-id>` to stderr once admitted, and fatal errors to stderr on exit.
+- `vagus connect` writes `admitted <route-id>` to stderr once admitted, and fatal errors to stderr on exit.
 - Both `relay` and `connect` use Go's standard `log/slog` logger:
   - Failed endpoint admissions (`admission failed`) and dropped return UDP writes (`drop return datagram`) are logged at `DEBUG`.
   - Oversized packets in `datagram` mode log a one-time `WARN` per link (`packet exceeds held datagram capacity`).

@@ -1,6 +1,6 @@
 # Local setup
 
-This guide walks through verifying a checkout, generating local credentials with `web-derp bootstrap`, and routing a local QUIC or WebTransport service through the relay on loopback.
+This guide walks through verifying a checkout, generating local credentials with `vagus bootstrap`, and routing a local QUIC or WebTransport service through the relay on loopback.
 
 ## Prerequisites
 
@@ -18,7 +18,7 @@ mise exec -- make check build
 
 With those tools already on `PATH`, you can run individual targets:
 
-- `make build` — compiles the `./web-derp` CLI binary
+- `make build` — compiles the `./vagus` CLI binary
 - `make test` — runs race-enabled Go tests in the root and `pkg/endpoint` modules plus `node --test pkg/browser/web/client.test.mjs`
 - `make lint` — runs `golangci-lint` across the root, `pkg/endpoint`, and `pkg/browser` (`GOOS=js GOARCH=wasm`) modules
 - `make browser-example` — compiles the TinyGo Wasm echo app and copies `index.html`, `client.mjs`, and `wasm_exec.js` into `build/browser` (override with `BROWSER_OUT=...`)
@@ -34,11 +34,11 @@ If mise asks about an unfamiliar checkout, review `mise.toml` before trusting it
 
 ## 2. Bootstrap local credentials
 
-Use `web-derp bootstrap -dir DIR` to create a fresh private directory containing everything needed to run a local relay and connector:
+Use `vagus bootstrap -dir DIR` to create a fresh private directory containing everything needed to run a local relay and connector:
 
 ```sh
 state="$(mktemp -d)/local"
-id=$(./web-derp bootstrap -dir "$state")
+id=$(./vagus bootstrap -dir "$state")
 printf 'Route ID: %s\n' "$id"
 ```
 
@@ -53,14 +53,14 @@ What `bootstrap` creates inside `DIR`:
 
 Because `control.pem` has `CA:TRUE`, it serves both as the relay's `-cert` and as the connector's `-ca` trust anchor on loopback. `bootstrap` prints the Ed25519 key's DNS route ID to stdout. If any step fails, `bootstrap` removes partial files and deletes `DIR`.
 
-> **Tip:** To reuse the same hostname across local sessions, pick a persistent non-existent path such as `$HOME/.local/share/web-derp-dev` once, then keep passing that directory's files to `relay` and `connect`. Do not reuse `bootstrap` certificates in production; see [Operations](operations.md).
+> **Tip:** To reuse the same hostname across local sessions, pick a persistent non-existent path such as `$HOME/.local/share/vagus-dev` once, then keep passing that directory's files to `relay` and `connect`. Do not reuse `bootstrap` certificates in production; see [Operations](operations.md).
 
 ## 3. Attach a local QUIC service
 
 Assuming your QUIC service is already listening on UDP `127.0.0.1:4443`, start `relay` and `connect` using the bootstrapped directory:
 
 ```sh
-./web-derp relay \
+./vagus relay \
   -public 127.0.0.1:19452 \
   -control 127.0.0.1:19451 \
   -domain relay.test \
@@ -68,7 +68,7 @@ Assuming your QUIC service is already listening on UDP `127.0.0.1:4443`, start `
   -key "$state/control.key" &
 relay_pid=$!
 
-./web-derp connect \
+./vagus connect \
   -relay 127.0.0.1:19451 \
   -ca "$state/control.pem" \
   -identity "$state/endpoint.pem" \
@@ -84,8 +84,8 @@ When the connector authenticates with the relay, it writes `admitted <route-id>`
 flowchart LR
     subgraph Localhost["Loopback (127.0.0.1)"]
         client["QUIC client<br/>SNI: route-id.relay.test"]
-        relay["web-derp relay<br/>public :19452<br/>control :19451"]
-        conn["web-derp connect<br/>identity: endpoint.pem"]
+        relay["vagus relay<br/>public :19452<br/>control :19451"]
+        conn["vagus connect<br/>identity: endpoint.pem"]
         app["Your QUIC service<br/>:4443"]
     end
 
@@ -111,7 +111,7 @@ flowchart LR
 By default, `connect` tunnels packets over the held QUIC stream (`-mode stream`). To exercise QUIC `DATAGRAM` forwarding instead, stop the existing connector first, then restart it with `-mode datagram`:
 
 ```sh
-./web-derp connect \
+./vagus connect \
   -relay 127.0.0.1:19451 \
   -ca "$state/control.pem" \
   -identity "$state/endpoint.pem" \
@@ -136,7 +136,7 @@ rmdir -- "$state"
 When connecting to an existing relay that already has a TLS certificate, generate only the Ed25519 identity key with `keygen`:
 
 ```sh
-id=$(./web-derp keygen -out ./endpoint.pem)
+id=$(./vagus keygen -out ./endpoint.pem)
 printf 'Route ID: %s\n' "$id"
 ```
 
@@ -144,7 +144,7 @@ printf 'Route ID: %s\n' "$id"
 
 ## Troubleshooting
 
-- **`file exists` from `web-derp bootstrap -dir`:** `DIR` must not exist beforehand. Pass a fresh path (for example `"$(mktemp -d)/local"` rather than `$(mktemp -d)` directly).
+- **`file exists` from `vagus bootstrap -dir`:** `DIR` must not exist beforehand. Pass a fresh path (for example `"$(mktemp -d)/local"` rather than `$(mktemp -d)` directly).
 - **Client times out during QUIC handshake:**
   - Confirm `connect` printed `admitted <route-id>` on stderr.
   - Verify the client's SNI is `<route-id>.relay.test` (matching `-domain`) and that the client uses **QUIC v1 or v2** without Encrypted ClientHello (ECH).

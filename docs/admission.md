@@ -51,7 +51,7 @@ The relay allows eight outstanding tickets per IP, 4,096 outstanding tickets and
 
 Operators wanting a stronger barrier to automated clients can provision a Cloudflare Turnstile widget for the allowed page hostnames. Mount the widget secret read-only and add `-turnstile-secret-file=/run/secrets/turnstile` to the relay command. Keep the public site key in the page. A configured verifier must succeed on every issuance. Cloudflare receives the challenge token and client IP. The default setup makes no verification requests.
 
-Render or execute a widget in the page for each dial. Use `action: "web_derp_route"` and set `cData` to the requested endpoint ID. Return its fresh token from the browser client's `getChallenge(endpointID, signal)` callback. For example, if the page provides an element named `challenge`, has loaded Turnstile in explicit-render mode, and opens one session at a time:
+Render or execute a widget in the page for each dial. Use `action: "vagus_route"` and set `cData` to the requested endpoint ID. Return its fresh token from the browser client's `getChallenge(endpointID, signal)` callback. For example, if the page provides an element named `challenge`, has loaded Turnstile in explicit-render mode, and opens one session at a time:
 
 ```js
 async function getChallenge(endpointID, signal) {
@@ -64,7 +64,7 @@ async function getChallenge(endpointID, signal) {
       signal?.addEventListener("abort", abort, { once: true });
       widget = turnstile.render("#challenge", {
         sitekey: PUBLIC_SITE_KEY,
-        action: "web_derp_route",
+        action: "vagus_route",
         cData: endpointID,
         callback: resolve,
         "error-callback": () => reject(new Error("Challenge failed")),

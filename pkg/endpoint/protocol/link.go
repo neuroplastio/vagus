@@ -22,7 +22,7 @@ import (
 	"github.com/tinylib/msgp/msgp"
 )
 
-const ALPN = "web-derp/1"
+const ALPN = "vagus/1"
 
 // Framing modes negotiated on the relay-to-endpoint link.
 const (
@@ -154,7 +154,7 @@ func response(r io.Reader, verb string) ([]byte, error) {
 
 func challenge(c *quic.Conn, nonce []byte, mode string) ([]byte, error) {
 	state := c.ConnectionState().TLS
-	return state.ExportKeyingMaterial("EXPORTER-web-derp-admission-"+mode, nonce, 32)
+	return state.ExportKeyingMaterial("EXPORTER-vagus-admission-"+mode, nonce, 32)
 }
 
 func handshakeDeadline(ctx context.Context) time.Time {

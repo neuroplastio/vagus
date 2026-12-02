@@ -1,12 +1,12 @@
-module neuroplast.io/web-derp
+module neuroplast.io/vagus
 
 go 1.27.4
 
 require (
 	github.com/quic-go/quic-go v0.59.0
 	golang.org/x/crypto v0.59.0
-	neuroplast.io/web-derp/pkg/endpoint v0.0.0
-	neuroplast.io/web-derp/pkg/handoff v0.0.0
+	neuroplast.io/vagus/pkg/endpoint v0.0.0
+	neuroplast.io/vagus/pkg/handoff v0.0.0
 )
 
 require (
@@ -16,6 +16,6 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 )
 
-replace neuroplast.io/web-derp/pkg/endpoint => ./pkg/endpoint
+replace neuroplast.io/vagus/pkg/endpoint => ./pkg/endpoint
 
-replace neuroplast.io/web-derp/pkg/handoff => ./pkg/handoff
+replace neuroplast.io/vagus/pkg/handoff => ./pkg/handoff

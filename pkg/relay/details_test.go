@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	"neuroplast.io/web-derp/pkg/endpoint"
-	"neuroplast.io/web-derp/pkg/relay"
+	"neuroplast.io/vagus/pkg/endpoint"
+	"neuroplast.io/vagus/pkg/relay"
 )
 
 // An endpoint's published details are served at its admission origin to an

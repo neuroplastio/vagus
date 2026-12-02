@@ -1,6 +1,6 @@
 # Protocol
 
-This document describes the `web-derp/1` tunnel protocol, the QUIC Initial SNI router, and the wire formats implemented in `pkg/endpoint/protocol`, `pkg/relay`, and `pkg/endpoint`. For trust boundaries, threat analysis, and operator security guidance, see [Security and threat model](security.md).
+This document describes the `vagus/1` tunnel protocol, the QUIC Initial SNI router, and the wire formats implemented in `pkg/endpoint/protocol`, `pkg/relay`, and `pkg/endpoint`. For trust boundaries, threat analysis, and operator security guidance, see [Security and threat model](security.md).
 
 [Browser route admission](admission.md) adds relay-configured origin checks, temporary hostnames, source limits and optional Turnstile verification.
 
@@ -16,12 +16,12 @@ The DNS label (`RouteID`) is deterministic:
 - Combined with the relay's `-domain` suffix to form `<route-id>.<domain>`.
 - Because the label is derived from the public key, rotating the relay or restarting `connect` with the same identity file preserves the exact same hostname.
 
-## Control connection and admission (`web-derp/1`)
+## Control connection and admission (`vagus/1`)
 
 The connector dials the relay's control UDP address using QUIC with:
 
 - TLS 1.3 (`MinVersion: tls.VersionTLS13`)
-- ALPN `web-derp/1`
+- ALPN `vagus/1`
 - `EnableDatagrams: true`
 - `InitialPacketSize: 1452`
 - `DisablePathMTUDiscovery: true`
@@ -40,10 +40,10 @@ Each control message is framed as a **2-byte big-endian unsigned length** follow
 
 ```mermaid
 sequenceDiagram
-    participant E as web-derp connect
-    participant R as web-derp relay
+    participant E as vagus connect
+    participant R as vagus relay
 
-    E->>R: QUIC and TLS 1.3 handshake (ALPN web-derp/1)
+    E->>R: QUIC and TLS 1.3 handshake (ALPN vagus/1)
     Note over E: Verifies relay cert (system roots or -ca)
     E->>R: hello (framing mode and 32-byte Ed25519 public key)
     Note over R: Generates 32-byte random nonce
@@ -60,7 +60,7 @@ Details of each step:
 1. **`hello`:** Payload is 33 bytes: `modeByte` (`0x00` for `stream`, `0x01` for `datagram`) concatenated with the 32-byte raw Ed25519 public key.
 2. **`challenge`:** Relay generates 32 random bytes from `crypto/rand` and sends them as the challenge payload.
 3. **Channel binding (`ExportKeyingMaterial`):** Both sides derive a 32-byte transcript from the active TLS 1.3 session:
-   - Label: `"EXPORTER-web-derp-admission-stream"` or `"EXPORTER-web-derp-admission-datagram"`
+   - Label: `"EXPORTER-vagus-admission-stream"` or `"EXPORTER-vagus-admission-datagram"`
    - Context: the 32-byte random `nonce`
    - Length: 32 bytes
 
@@ -75,8 +75,8 @@ When the held control connection closes, the relay deletes the endpoint registra
 ```mermaid
 sequenceDiagram
     participant C as QUIC v1 or v2 client
-    participant R as web-derp relay
-    participant E as web-derp connect
+    participant R as vagus relay
+    participant E as vagus connect
     participant B as Backend service
 
     C->>R: QUIC Initial UDP datagrams (at least 1200 B)
@@ -104,7 +104,7 @@ When a datagram arrives on the relay's `-public` socket from an unknown `IP:port
 
 ### Per-client backend sockets
 
-On receiving a forwarded packet for an unseen `routeID`, `web-derp connect` dials a dedicated connected UDP socket (`net.DialUDP`) to the operator-configured `-backend`. Every client therefore appears to the backend QUIC server with its own distinct local source port, preserving QUIC connection demultiplexing and peer-address tracking at the backend.
+On receiving a forwarded packet for an unseen `routeID`, `vagus connect` dials a dedicated connected UDP socket (`net.DialUDP`) to the operator-configured `-backend`. Every client therefore appears to the backend QUIC server with its own distinct local source port, preserving QUIC connection demultiplexing and peer-address tracking at the backend.
 
 Each route is kept alive for `2 minutes` (`RouteLifetime`) after the last packet in either direction, up to `1,024` active routes (`MaxRoutes`).
 

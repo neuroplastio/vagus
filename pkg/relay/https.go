@@ -7,7 +7,7 @@ import (
 	"net"
 	"net/http"
 
-	"neuroplast.io/web-derp/pkg/handoff"
+	"neuroplast.io/vagus/pkg/handoff"
 )
 
 // HTTPSOptions selects the independent services on the shared TLS listener.

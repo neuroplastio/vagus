@@ -18,7 +18,7 @@ async function admittedURL(url, admissionURL, getChallenge, signal) {
       if (typeof token !== "string" || token.length === 0 || token.length > 2048) {
         throw new TypeError("getChallenge must resolve to a non-empty challenge token");
       }
-      headers["Web-Derp-Challenge"] = token;
+      headers["Vagus-Challenge"] = token;
     } finally {
       signal?.removeEventListener("abort", abort);
     }
@@ -85,6 +85,6 @@ export async function details(admissionURL, id, { signal } = {}) {
 
 // Call once before running a Go or TinyGo Wasm module that imports pkg/browser.
 export function install(options = {}) {
-  globalThis.webDerpDial = (url, opts) => dial(url, { ...options, ...opts });
-  globalThis.webDerpDetails = (admissionURL, id, opts) => details(admissionURL, id, opts);
+  globalThis.vagusDial = (url, opts) => dial(url, { ...options, ...opts });
+  globalThis.vagusDetails = (admissionURL, id, opts) => details(admissionURL, id, opts);
 }

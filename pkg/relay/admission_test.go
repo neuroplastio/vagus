@@ -30,7 +30,7 @@ func TestIssuer(t *testing.T) {
 		req.Header.Set("Origin", o)
 		req.Header.Set("Sec-Fetch-Mode", mode)
 		req.Header.Set("Sec-Fetch-Dest", "empty")
-		req.Header.Set("Web-Derp-Challenge", token)
+		req.Header.Set("Vagus-Challenge", token)
 		res := httptest.NewRecorder()
 		r.ServeHTTP(res, req)
 		return res
@@ -126,7 +126,7 @@ func TestVerifyPanicReleasesSemaphore(t *testing.T) {
 		req.Header.Set("Origin", origin)
 		req.Header.Set("Sec-Fetch-Mode", "cors")
 		req.Header.Set("Sec-Fetch-Dest", "empty")
-		req.Header.Set("Web-Derp-Challenge", "tok")
+		req.Header.Set("Vagus-Challenge", "tok")
 		res := httptest.NewRecorder()
 		r.ServeHTTP(res, req)
 		return res.Code, false

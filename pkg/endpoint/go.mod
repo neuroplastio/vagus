@@ -1,4 +1,4 @@
-module neuroplast.io/web-derp/pkg/endpoint
+module neuroplast.io/vagus/pkg/endpoint
 
 go 1.26.0
 

@@ -5,7 +5,7 @@ import (
 	"net"
 	"testing"
 
-	"neuroplast.io/web-derp/pkg/endpoint"
+	"neuroplast.io/vagus/pkg/endpoint"
 )
 
 // The hostname is part of the on-wire contract and survives software upgrades.

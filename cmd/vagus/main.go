@@ -1,4 +1,4 @@
-// Command web-derp runs a QUIC relay or attaches a UDP backend to it.
+// Command vagus runs a QUIC relay or attaches a UDP backend to it.
 package main
 
 import (
@@ -17,9 +17,9 @@ import (
 	"syscall"
 	"time"
 
-	"neuroplast.io/web-derp/internal/credentials"
-	"neuroplast.io/web-derp/pkg/endpoint"
-	"neuroplast.io/web-derp/pkg/relay"
+	"neuroplast.io/vagus/internal/credentials"
+	"neuroplast.io/vagus/pkg/endpoint"
+	"neuroplast.io/vagus/pkg/relay"
 )
 
 func main() {
@@ -33,7 +33,7 @@ func main() {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: web-derp relay | connect | keygen | bootstrap | handoff (use -h after a command)")
+		return errors.New("usage: vagus relay | connect | keygen | bootstrap | handoff (use -h after a command)")
 	}
 	switch args[0] {
 	case "handoff":

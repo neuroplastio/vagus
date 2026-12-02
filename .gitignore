@@ -1,4 +1,4 @@
-/web-derp
+/vagus
 *.pem
 *.key
 /build/browser/

@@ -1,7 +1,7 @@
 .PHONY: build test bench lint check
 
 build:
-	go build -o web-derp ./cmd/web-derp
+	go build -o vagus ./cmd/vagus
 
 test:
 	go test -race ./...

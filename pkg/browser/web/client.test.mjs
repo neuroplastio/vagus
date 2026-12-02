@@ -51,7 +51,7 @@ test("admission rewrites only the hostname and forwards the endpoint challenge",
   t.mock.method(globalThis, "fetch", async (request, init) => {
     assert.equal(request.href, api + "/v1/routes/" + id);
     assert.equal(init.redirect, "error");
-    assert.equal(init.headers["Web-Derp-Challenge"], "token");
+    assert.equal(init.headers["Vagus-Challenge"], "token");
     return new Response(label, {status: 201});
   });
   transport(t, class {

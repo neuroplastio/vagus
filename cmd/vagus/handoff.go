@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"neuroplast.io/web-derp/pkg/handoff"
+	"neuroplast.io/vagus/pkg/handoff"
 )
 
 func nativeHandoff(ctx context.Context, args []string) error {

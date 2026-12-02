@@ -1,5 +1,5 @@
 x-runtime: &runtime
-  image: ${WEB_DERP_IMAGE:-web-derp:local}
+  image: ${VAGUS_IMAGE:-vagus:local}
   build: .
   restart: unless-stopped
   read_only: true

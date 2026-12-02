@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
-	"neuroplast.io/web-derp/pkg/endpoint/protocol"
+	"neuroplast.io/vagus/pkg/endpoint/protocol"
 )
 
 func benchCert(b *testing.B) (tls.Certificate, *tls.Config) {

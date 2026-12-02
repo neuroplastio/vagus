@@ -6,7 +6,7 @@ through tailcat. Enable this optional feature on the relay process with
 that flag shares its HTTPS listener, certificate and renewal lifecycle.
 
 ```sh
-web-derp relay -public=:443 -control=:19451 -domain=relay.example.com \
+vagus relay -public=:443 -control=:19451 -domain=relay.example.com \
   -https=:443 -allow-origins=https://app.example.com -native-handoff \
   -cert=control.pem -key=control.key -turnstile-secret-file=turnstile.secret
 ```
@@ -21,13 +21,13 @@ The existing `-admission` flag continues to require `-allow-origins`.
 In Compose, set `NATIVE_HANDOFF=true` and enable the existing HTTPS TCP
 port mapping. When enabling handoff alone, set `RELAY_HTTPS_LISTEN=:19453`.
 For a dedicated listener or an existing installation, the standalone command
-`web-derp handoff serve -listen :19451 -cert control.pem -key control.key`
+`vagus handoff serve -listen :19451 -cert control.pem -key control.key`
 continues to serve the same protocol.
 
 With a native listener already running, send its `derp:tc…` route to
-`web-derp handoff offer -relay https://control.example` on stdin.
+`vagus handoff offer -relay https://control.example` on stdin.
 Privately deliver the resulting URL. On the other machine, feed that URL to
-`web-derp handoff resolve -relay https://control.example` on stdin.
+`vagus handoff resolve -relay https://control.example` on stdin.
 Give the returned route to the native application's existing connector.
 Stdout from both commands contains a connection capability. Keep it private.
 The existing native application owns identity verification and trust.
@@ -48,7 +48,7 @@ direct UDP. The handoff service can go offline with an established link running.
 
 ## Embed in a native client
 
-The standalone module `neuroplast.io/web-derp/pkg/handoff` provides
+The standalone module `neuroplast.io/vagus/pkg/handoff` provides
 `handoff.Offer(ctx, client, origin, route)` and
 `handoff.Resolve(ctx, client, origin, invitation)`. Both return
 `(string, error)`. Set a context deadline; a nil client uses

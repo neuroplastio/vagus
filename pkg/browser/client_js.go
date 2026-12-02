@@ -24,7 +24,7 @@ var ErrNoDetails = errors.New("browser: the relay holds no details for this endp
 // relay whose admission origin is admissionURL. They are as the endpoint
 // sent them: verify them before trusting them.
 func FetchDetails(ctx context.Context, admissionURL, routeID string) ([]byte, error) {
-	fetch := js.Global().Get("webDerpDetails")
+	fetch := js.Global().Get("vagusDetails")
 	if fetch.Type() != js.TypeFunction {
 		return nil, errors.New("browser: call install() from web/client.mjs before starting Wasm")
 	}
@@ -72,7 +72,7 @@ func dial(ctx context.Context, url string, certificateHashes [][32]byte, admissi
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	dial := js.Global().Get("webDerpDial")
+	dial := js.Global().Get("vagusDial")
 	if dial.Type() != js.TypeFunction {
 		return nil, errors.New("browser: call install() from web/client.mjs before starting Wasm")
 	}

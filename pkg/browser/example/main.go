@@ -12,7 +12,7 @@ import (
 	"syscall/js"
 	"time"
 
-	"neuroplast.io/web-derp/pkg/browser"
+	"neuroplast.io/vagus/pkg/browser"
 )
 
 func main() {

@@ -1,3 +1,3 @@
-module neuroplast.io/web-derp/pkg/browser
+module neuroplast.io/vagus/pkg/browser
 
 go 1.26.0

@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"neuroplast.io/web-derp/pkg/handoff"
+	"neuroplast.io/vagus/pkg/handoff"
 )
 
 func TestSharedHTTPS(t *testing.T) {

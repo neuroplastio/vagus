@@ -19,12 +19,12 @@ func TestTurnstileRequiresVerifiedHostActionAndEndpoint(t *testing.T) {
 		host, action, data string
 		want               bool
 	}{
-		{true, "app.example", "web_derp_route", "endpoint", true},
-		{true, "APP.EXAMPLE", "web_derp_route", "endpoint", true},
-		{false, "app.example", "web_derp_route", "endpoint", false},
-		{true, "other.example", "web_derp_route", "endpoint", false},
+		{true, "app.example", "vagus_route", "endpoint", true},
+		{true, "APP.EXAMPLE", "vagus_route", "endpoint", true},
+		{false, "app.example", "vagus_route", "endpoint", false},
+		{true, "other.example", "vagus_route", "endpoint", false},
 		{true, "app.example", "login", "endpoint", false},
-		{true, "app.example", "web_derp_route", "other", false},
+		{true, "app.example", "vagus_route", "other", false},
 	} {
 		client := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 			if r.URL.Host != "challenges.cloudflare.com" || r.FormValue("response") != "proof" || r.FormValue("remoteip") != "192.0.2.1" || r.FormValue("secret") != "key" {

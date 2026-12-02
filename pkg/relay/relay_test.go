@@ -18,8 +18,8 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
-	"neuroplast.io/web-derp/pkg/endpoint"
-	"neuroplast.io/web-derp/pkg/relay"
+	"neuroplast.io/vagus/pkg/endpoint"
+	"neuroplast.io/vagus/pkg/relay"
 )
 
 func certificate(t *testing.T, name string) (tls.Certificate, *x509.CertPool) {
