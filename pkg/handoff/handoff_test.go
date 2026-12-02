@@ -22,7 +22,7 @@ func TestNativeRoundTrip(t *testing.T) {
 	sizes := make(chan int64, 4)
 	h := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { sizes <- r.ContentLength; server.ServeHTTP(w, r) }))
 	defer h.Close()
-	route := "derp:tcYWJj"
+	route := "tc:YWJj"
 	offer, err := Offer(context.Background(), h.Client(), h.URL, route)
 	if err != nil {
 		t.Fatal(err)
@@ -53,5 +53,18 @@ func TestNativeRoundTrip(t *testing.T) {
 	expired.ServeHTTP(rec, req)
 	if rec.Code != http.StatusGone {
 		t.Fatal(rec.Code)
+	}
+}
+
+func TestRouteShape(t *testing.T) {
+	for _, r := range []string{"", "a b", "a\nb", "caf\u00e9", strings.Repeat("a", maxRoute+1)} {
+		if validRoute(r) {
+			t.Errorf("accepted %q", r)
+		}
+	}
+	for _, r := range []string{"x", "tc:YWJj", "[::1]:4433", strings.Repeat("~", maxRoute)} {
+		if !validRoute(r) {
+			t.Errorf("refused %q", r)
+		}
 	}
 }

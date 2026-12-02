@@ -28,7 +28,7 @@ The relay sees SNI hostnames, IP addresses and ports, packet sizes, and timing. 
 
 | Path | Module / runtime | Purpose |
 | --- | --- | --- |
-| [`pkg/handoff`](docs/native-handoff.md) | `neuroplast.io/vagus/pkg/handoff` (standalone Go module) | Issue and resolve native tailcat invitations using the standard library |
+| [`pkg/handoff`](docs/native-handoff.md) | `neuroplast.io/vagus/pkg/handoff` (standalone Go module) | Pass a route between native peers through a short-lived invitation (standard library only) |
 | [`pkg/endpoint`](docs/go-integration.md) | `neuroplast.io/vagus/pkg/endpoint` (standalone Go module) | Outbound connector (`Dial`, `Endpoint.ForwardUDP`, `RouteID`) for embedding in a backend service |
 | [`pkg/relay`](docs/go-integration.md#pkgrelay) | `neuroplast.io/vagus` (root Go module) | Public QUIC v1/v2 SNI relay (`Serve`) |
 | [`pkg/browser`](docs/browser.md) | `neuroplast.io/vagus/pkg/browser` (standalone Go/TinyGo Wasm module) | Browser WebTransport client (`Dial`, `Session`, `Stream`) with zero Go dependencies |
@@ -60,7 +60,7 @@ For a container deployment, see the [Compose example](docker-compose.yaml) and [
 - [**Security and threat model**](docs/security.md) — Trust boundaries, cryptographic controls, threat analysis, and operator hardening checklist.
 - [**Browser integration**](docs/browser.md) — TinyGo, JavaScript and TypeScript clients, pinning and the runnable echo page.
 - [**Go integration**](docs/go-integration.md) — Embedding `pkg/relay` and `pkg/endpoint` directly in Go applications.
-- [**Native handoff**](docs/native-handoff.md) — Hand native peers a tailcat route on the relay’s shared HTTPS listener.
+- [**Native handoff**](docs/native-handoff.md) — Pass a route between two native programs through a short-lived invitation.
 
 ## License
 

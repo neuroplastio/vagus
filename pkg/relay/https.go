@@ -14,7 +14,7 @@ import (
 type HTTPSOptions struct {
 	// Admission requires tickets for public QUIC routes when set.
 	Admission *Admission
-	// NativeHandoff enables short-lived tailcat offers on the native HTTPS path.
+	// NativeHandoff serves short-lived route handoffs between native peers.
 	NativeHandoff bool
 }
 

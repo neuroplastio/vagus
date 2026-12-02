@@ -1,62 +1,93 @@
-# Native tailcat handoff
+# Native handoff
 
-Native peers exchange a short-lived invitation over HTTPS, then connect
-through tailcat. Enable this optional feature on the relay process with
-`-native-handoff`. For an existing browser admission deployment, adding
-that flag shares its HTTPS listener, certificate and renewal lifecycle.
+Two native programs (not browsers) often need to pass each other a route: an
+address, a connection string, a peer-to-peer token. Handoff lets one program
+turn its route into a short-lived invitation URL and lets the other redeem it,
+while the service in the middle never sees the route.
+
+A route is 1 to 1,024 printable ASCII characters without spaces. vagus does
+not read it: the programs decide what it means, and the recipient checks that
+it is a route it knows how to dial.
+
+## Run the service
+
+Enable handoff on a relay with `-native-handoff`. It shares the relay's HTTPS
+listener, certificate and lifecycle with [browser admission](admission.md) when
+both are on:
 
 ```sh
 vagus relay -public=:443 -control=:19451 -domain=relay.example.com \
   -https=:443 -allow-origins=https://app.example.com -native-handoff \
-  -cert=control.pem -key=control.key -turnstile-secret-file=turnstile.secret
+  -cert=control.pem -key=control.key
 ```
 
-Browser tickets use `/v1/routes/<id>`; native offers and redemptions use
-`POST /v1/handoffs/tailcat`. Browser origins and Turnstile still apply to
-browser admission. The native handler rejects requests with an Origin header.
-For an open QUIC relay with native handoff only, use `-https=:443 -native-handoff`
-and omit the browser admission flags. This leaves public QUIC routing open.
-The existing `-admission` flag continues to require `-allow-origins`.
+For handoff alone, use `-https=:443 -native-handoff` and leave out the browser
+admission flags. Public QUIC routing then stays open, as it is without
+admission.
 
-In Compose, set `NATIVE_HANDOFF=true` and enable the existing HTTPS TCP
-port mapping. When enabling handoff alone, set `RELAY_HTTPS_LISTEN=:19453`.
-For a dedicated listener or an existing installation, the standalone command
-`vagus handoff serve -listen :19451 -cert control.pem -key control.key`
-continues to serve the same protocol.
+Browser tickets use `/v1/routes/<id>`. Offers and redemptions use
+`POST /v1/handoffs`. The handoff handler refuses requests that carry an
+Origin header, so a web page cannot use it.
 
-With a native listener already running, send its `derp:tc…` route to
-`vagus handoff offer -relay https://control.example` on stdin.
-Privately deliver the resulting URL. On the other machine, feed that URL to
-`vagus handoff resolve -relay https://control.example` on stdin.
-Give the returned route to the native application's existing connector.
-Stdout from both commands contains a connection capability. Keep it private.
-The existing native application owns identity verification and trust.
+In Compose, set `NATIVE_HANDOFF=true` and uncomment the HTTPS port mapping.
+For handoff alone, also set `RELAY_HTTPS_LISTEN=:19453`.
 
-The issuer requests a random 256-bit offer key over TLS. The service returns
-the key and an authenticated ticket containing that key and a five-minute
-expiry, sealed with a random per-process key. The issuer encrypts the route
-locally using AES-GCM with the ticket as associated data. Ticket and ciphertext
-travel together in the URL fragment. On redemption, the recipient posts only
-the fixed-size ticket to the configured HTTPS origin. It decrypts locally.
-Neither HTTP request contains the native route. Redirects are refused.
+To run handoff without a relay, on a listener of its own:
 
-An invitation can be resolved again until expiry or a service restart. An
-already recovered route follows the native transport's lifetime. Expiry is
-not revocation or pairing approval. After the handoff the peers dial through
-their native tailcat transport, which can upgrade its initial DERP path to
-direct UDP. The handoff service can go offline with an established link running.
+```sh
+vagus handoff serve -listen :8443 -cert service.pem -key service.key
+```
 
-## Embed in a native client
+## Hand a route over
 
-The standalone module `neuroplast.io/vagus/pkg/handoff` provides
-`handoff.Offer(ctx, client, origin, route)` and
-`handoff.Resolve(ctx, client, origin, invitation)`. Both return
-`(string, error)`. Set a context deadline; a nil client uses
-`http.DefaultClient`. Obtain the expected origin from local configuration.
-Pass a resolved route to the native application's existing authenticated
-transport. For Go applications embedding the relay, enable
-`relay.HTTPSOptions.NativeHandoff` when calling `relay.ServeHTTPS`.
+On the first machine, send the route to `vagus handoff offer` on stdin:
 
-Tickets belong to the issuing process. During a restart or a move to a new
-origin, issue a fresh invitation for any unredeemed offer. Behind a load
-balancer, redemption must reach the process that issued the ticket.
+```sh
+printf '%s\n' "$route" | vagus handoff offer -relay https://handoff.example.com
+```
+
+It prints an invitation URL. Deliver it privately, then on the other machine:
+
+```sh
+printf '%s\n' "$invitation" | vagus handoff resolve -relay https://handoff.example.com
+```
+
+It prints the route. Both commands write a connection capability to stdout:
+keep it private. `-relay` is the origin the recipient expects; `resolve`
+refuses an invitation from any other origin before it sends a request.
+
+## How it works
+
+1. The issuer asks the service for a key, over TLS, with an empty POST.
+2. The service returns a random 256-bit key and a ticket: that key and a
+   five-minute expiry, sealed with a random key the service holds in memory.
+3. The issuer encrypts the route locally with AES-GCM, using the ticket as
+   associated data. Ticket and ciphertext travel together in the
+   invitation's URL fragment.
+4. The recipient posts only the fixed-size ticket. The service opens it,
+   checks the expiry and returns the key. The recipient decrypts locally.
+
+Neither request carries the route. Redirects are refused.
+
+An invitation can be redeemed again until it expires or the service restarts.
+Expiry is not revocation or approval: anyone who holds the whole invitation
+can recover the route until then, so the programs authenticate each other
+when they connect. The service can go away once the route is handed over.
+
+Tickets belong to the process that issued them. After a restart or a move to
+a new origin, issue a fresh invitation for any that wasn't redeemed. Behind a
+load balancer, a redemption must reach the process that issued its ticket.
+
+## Embed it
+
+The module `neuroplast.io/vagus/pkg/handoff` uses only the standard library:
+
+```go
+invitation, err := handoff.Offer(ctx, client, origin, route)
+route, err := handoff.Resolve(ctx, client, origin, invitation)
+```
+
+Set a deadline on `ctx`. A nil client uses `http.DefaultClient`. Take `origin`
+from your own configuration, never from the invitation. To serve handoff
+inside your own HTTPS server, mount `handoff.NewServer()` at `handoff.Path`;
+a Go program embedding the relay sets `relay.HTTPSOptions.NativeHandoff`.

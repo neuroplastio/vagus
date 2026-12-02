@@ -76,7 +76,7 @@ func runRelay(ctx context.Context, args []string) error {
 	certFile := f.String("cert", "", "control TLS certificate PEM")
 	keyFile := f.String("key", "", "control TLS private key PEM")
 	https := f.String("https", "", "shared HTTPS listen address for native handoff and/or browser admission")
-	native := f.Bool("native-handoff", false, "serve native tailcat handoff on the HTTPS listener")
+	native := f.Bool("native-handoff", false, "serve native route handoff on the HTTPS listener")
 	admission := f.String("admission", "", "HTTPS TCP listen address for browser-only route admission")
 	origins := f.String("allow-origins", "", "comma-separated exact page origins")
 	rate := f.Int("admission-rate", 0, "attempts per minute per IPv4 address or IPv6 /64 (default 30)")

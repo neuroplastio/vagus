@@ -1,5 +1,7 @@
-// Package handoff implements short-lived native route offers. Only the issuer
-// and recipient handle the tailcat address. The HTTPS service releases a key.
+// Package handoff passes a route from one native peer to another through a
+// short-lived invitation. A route is whatever the peers dial each other with,
+// such as an address or a connection string; only the issuer and the
+// recipient ever see it. The HTTPS service releases a key and nothing else.
 package handoff
 
 import (
@@ -20,7 +22,7 @@ import (
 )
 
 const (
-	Path     = "/v1/handoffs/tailcat"
+	Path     = "/v1/handoffs"
 	lifetime = 5 * time.Minute
 	keySize  = 32
 	// NewGCMWithRandomNonce includes a 12-byte nonce and a 16-byte tag.
@@ -126,20 +128,28 @@ func exchange(ctx context.Context, h *http.Client, u *url.URL, b []byte, status,
 	}
 	return out, nil
 }
+
+// validRoute accepts 1 to maxRoute printable ASCII characters without spaces,
+// so a route passes unchanged through a shell, a terminal and a URL fragment.
 func validRoute(s string) bool {
-	b, ok := strings.CutPrefix(s, "derp:tc")
-	if !ok || b == "" || len(s) > maxRoute {
+	if s == "" || len(s) > maxRoute {
 		return false
 	}
-	_, err := base64.RawURLEncoding.Strict().DecodeString(b)
-	return err == nil && !strings.ContainsAny(b, "\r\n")
+	for i := 0; i < len(s); i++ {
+		if s[i] <= ' ' || s[i] > '~' {
+			return false
+		}
+	}
+	return true
 }
 
-// Offer seals a native route into a five-minute invitation. origin is the
-// trusted HTTPS origin. A nil client uses http.DefaultClient.
+var errRoute = fmt.Errorf("a route is 1 to %d printable ASCII characters without spaces", maxRoute)
+
+// Offer seals route into a five-minute invitation URL at origin, the trusted
+// HTTPS origin of a handoff service. A nil client uses http.DefaultClient.
 func Offer(ctx context.Context, h *http.Client, origin, route string) (string, error) {
 	if !validRoute(route) {
-		return "", errors.New("expected a derp:tc route")
+		return "", errRoute
 	}
 	u, err := service(origin)
 	if err != nil {
@@ -159,8 +169,9 @@ func Offer(ctx context.Context, h *http.Client, origin, route string) (string, e
 	return u.String(), nil
 }
 
-// Resolve redeems an invitation at its expected HTTPS origin and returns a
-// derp: route. It does not dial or authorize the peer.
+// Resolve redeems an invitation at its expected HTTPS origin and returns the
+// route it seals. It does not dial or authorize the peer: the caller checks
+// the route is one it knows how to dial.
 func Resolve(ctx context.Context, h *http.Client, origin, offer string) (string, error) {
 	u, err := service(origin)
 	if err != nil {
@@ -186,7 +197,7 @@ func Resolve(ctx context.Context, h *http.Client, origin, offer string) (string,
 	}
 	route, err := box.Open(nil, nil, blob[ticketSize:], ticket)
 	if err != nil || !validRoute(string(route)) {
-		return "", errors.New("invalid sealed tailcat route")
+		return "", errors.New("invalid sealed route")
 	}
 	return string(route), nil
 }
