@@ -270,11 +270,12 @@ func TestSessionLimits(t *testing.T) {
 		t.Fatalf("one source held %d sessions", len(held))
 	}
 	ws := held[0]
-	if err := ws.Write(r.ctx, websocket.MessageBinary, make([]byte, 256<<10)); err != nil {
-		t.Fatal(err)
-	}
 	// The relay stops reading at its limit, unless the connector, which
-	// can't make a hello of zeros, refused the session first.
+	// can't make a hello of zeros, refused the session first. Either way the
+	// relay may drop the connection before the whole message is written.
+	if err := ws.Write(r.ctx, websocket.MessageBinary, make([]byte, 256<<10)); err != nil {
+		return
+	}
 	if _, _, err := ws.Read(r.ctx); websocket.CloseStatus(err) != websocket.StatusMessageTooBig && websocket.CloseStatus(err) != websocket.StatusTryAgainLater {
 		t.Fatalf("an oversize message: %v", err)
 	}
