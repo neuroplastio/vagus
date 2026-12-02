@@ -18,8 +18,8 @@ require (
 	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
-	neuroplast.io/vagus/pkg/noise v0.0.0-20261202122948-6a354a4473f3 // indirect
-	neuroplast.io/vagus/pkg/session v0.0.0-20261202122948-6a354a4473f3 // indirect
+	neuroplast.io/vagus/pkg/noise v0.0.0-20261202135405-a92d4fc19399 // indirect
+	neuroplast.io/vagus/pkg/session v0.0.0-20261202135405-a92d4fc19399 // indirect
 )
 
 // The example builds against this checkout's connector.

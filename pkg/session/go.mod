@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/tinylib/msgp v1.6.5
-	neuroplast.io/vagus/pkg/noise v0.0.0-20261202115536-c1393f6bc513
+	neuroplast.io/vagus/pkg/noise v0.0.0-20261202135405-a92d4fc19399
 )
 
 require (
