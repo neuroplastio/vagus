@@ -117,6 +117,7 @@ For an established client route, the relay forwards a packet in about 150 ns on 
 | Path | Description |
 | --- | --- |
 | [`cmd/vagus`](docs/operations.md#cli-reference) | CLI with `relay`, `connect`, `keygen`, `bootstrap`, and `handoff` subcommands |
+| [`cmd/vagus-stress`](docs/performance.md#measure-a-relay-vm) | Load test for a deployed relay: session throughput, idle sessions held, new sessions per second, and QUIC packets per second (not in releases) |
 | [`pkg/connector`](docs/go-integration.md) | Embedded connector package (module `neuroplast.io/vagus/pkg/connector`) |
 | [`pkg/relay`](docs/go-integration.md#pkgrelay) | Embedded relay package (module `neuroplast.io/vagus`) |
 | [`pkg/browser`](docs/browser.md) | Browser client for TinyGo and Go Wasm (module `neuroplast.io/vagus/pkg/browser`) |

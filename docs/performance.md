@@ -79,6 +79,44 @@ A session's cost is the handshake once, then the AEAD per record; the relay's co
 - **Memory is bounded:** The relay caps connectors at 1,024, active client routes at 1,024, and pending Initials at 128 using fixed-size buffers (see [Abusive clients and floods](security.md#4-abusive-clients-and-floods)). A small VM is sufficient.
 - **Flood cost is microseconds per valid Initial:** Datagrams failing the size or header check are dropped immediately. Those passing cost about 2 µs to decrypt. Apply UDP rate limiting at the network edge on public relays.
 
+## Measure a relay VM
+
+The benchmarks above measure code. `cmd/vagus-stress` measures a deployed relay: the VM's CPU, its NIC and kernel, and its provider's limits. It attaches its own connectors to the relay, opens browser sessions and QUIC routes to them through it, and raises the load in steps. It reports each step as a line, or as JSON with `-json`.
+
+Run it against a relay started only for the test, on a VM the size of the one you plan to run. Start the relay with browser admission, no Turnstile secret, and `-disable-per-source-limits`. Every load machine is then one source, and the relay's per-source limits would otherwise measure themselves, not the VM:
+
+```sh
+vagus relay -public 0.0.0.0:443 -control 0.0.0.0:19451 -domain stress.example.com \
+  -cert cert.pem -key key.pem -https :443 -allow-origins https://stress.example \
+  -disable-per-source-limits
+```
+
+Run the load from another VM in the same region with at least twice the relay's cores. The load machine runs both ends of every session and connector, so it needs more CPU than the relay. `-ssh` samples the relay VM over ssh every second: the relay's CPU, memory and open files, the VM's CPU, its network counters, and its UDP receive errors.
+
+```sh
+go build -o vagus-stress ./cmd/vagus-stress
+common="-https stress.example.com -origin https://stress.example -ssh admin@stress.example.com"
+./vagus-stress throughput $common   # MB/s through sessions, 1 to 1,024 sessions
+./vagus-stress idle $common         # idle sessions held, 250 to 4,000
+./vagus-stress open $common         # new sessions per second, 10 to 800
+./vagus-stress quic $common         # tickets/s, first flights/s, then packets/s on 1,000 QUIC routes
+```
+
+| Test | Steps (`-steps`) | Each step reports |
+| --- | --- | --- |
+| `throughput` | Sessions, each echoing a stream as fast as it can | MB/s each way, and a probe session's 1 KiB round trip |
+| `idle` | Idle sessions held at once | Sessions still held after `-measure`, open times, and the probe's round trip |
+| `open` | New sessions a second, each a ticket, a WebSocket, a Noise handshake and a 1-byte echo | Sessions completed a second and how long each took |
+| `quic` | Packets a second on QUIC routes, after one round of tickets and one of first flights | Packets delivered a second, loss, and with `-echo` the share that came back |
+
+A step runs for `-warmup` (3 s), then is measured for `-measure` (20 s). The run stops after a step in which more than `-max-failure` (5%) of attempts failed or of packets was lost. Its failures are counted by reason: an HTTP status such as `ticket 429`, or a network error such as `websocket: timeout`.
+
+Read a step's numbers with these in mind:
+
+- **The load machine can be the limit.** Each line reports the tool's own CPU (`load box cpu`). When it nears the machine's total, or the `quic` test can't send its rate, the step measured the load machine. Add one, or run the tool from several machines at once and sum their steps.
+- **The relay-wide caps still hold:** 4,096 sessions, 256 for each connector, 1,024 QUIC routes, 1,024 connectors and 128 pending Initials. The tool attaches enough connectors for its largest session step, at most 16 handshakes at a time per connector, which is the connector's own limit.
+- **The `quic` test measures forwarding, not QUIC.** Its first flights are real quic-go Initials, decrypted and routed by SNI as any client's. The packets after them are short-header packets of random bytes, which the relay forwards unread as it does a real connection's. A route lasts 2 minutes without packets, and the table holds 1,024, so run `quic` once per 2 minutes.
+
 ## Run the benchmarks
 
 ```sh
