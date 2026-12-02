@@ -96,7 +96,8 @@ func report(cfg *config, r *result) {
 	}
 	fmt.Fprintf(&b, " | load box cpu=%.0f%% of %d00%%", r.LoadCPU, r.LoadCores)
 	if v := r.Relay; v != nil {
-		fmt.Fprintf(&b, " | relay cpu=%.0f%% vm cpu=%.0f%% of %d cores rss=%.0fMB", v.ProcessCPU, v.VMCPU, v.Cores, v.RSSMB)
+		fmt.Fprintf(&b, " | relay cpu=%.0f%% vm cpu=%.0f%% (steal %.0f%%) of %d cores rss=%.0fMB avail=%.0fMB",
+			v.ProcessCPU, v.VMCPU, v.StealCPU, v.Cores, v.RSSMB, v.AvailableMB)
 		if v.FDs >= 0 {
 			fmt.Fprintf(&b, " fds=%d", v.FDs)
 		}

@@ -14,8 +14,8 @@ import (
 
 // sampler runs on the relay's VM, over ssh, and prints a line a second: the
 // relay process's CPU ticks, resident memory and open files, the VM's busy
-// and idle CPU ticks, its network counters outside loopback, and its UDP
-// receive errors.
+// and idle CPU ticks and the share stolen by its hypervisor, its available
+// memory, its network counters outside loopback, and its UDP receive errors.
 const sampler = `pid=%d
 [ "$pid" = 0 ] && pid=$(pgrep -o -x vagus)
 [ -z "$pid" ] && { echo "error=no process named vagus"; exit 1; }
@@ -24,7 +24,8 @@ while kill -0 "$pid" 2>/dev/null; do
   fds=$(ls /proc/$pid/fd 2>/dev/null | wc -l)
   [ -r /proc/$pid/fd ] || fds=-1
   echo "hz=$hz cores=$n proc=$(awk '{print $14+$15}' /proc/$pid/stat) rss=$(awk '/^VmRSS/{print $2}' /proc/$pid/status) fds=$fds" \
-    "cpu=$(awk '/^cpu /{print $2+$3+$4+$7+$8+$9","$5+$6}' /proc/stat)" \
+    "cpu=$(awk '/^cpu /{print $2+$3+$4+$7+$8+$9","$5+$6","$9}' /proc/stat)" \
+    "avail=$(awk '/^MemAvailable/{print $2}' /proc/meminfo)" \
     "net=$(awk 'NR>2{gsub(":"," "); if($1!="lo"){rb+=$2;rp+=$3;tb+=$10;tp+=$11}} END{printf "%%.0f,%%.0f,%%.0f,%%.0f", rb,rp,tb,tp}' /proc/net/dev)" \
     "udp=$(awk '/^Udp:/{n++; if(n==2) print $4","$6}' /proc/net/snmp)"
   sleep 1
@@ -36,7 +37,8 @@ type sample struct {
 	at                     time.Time
 	hz, cores              float64
 	proc, rssKB, fds       float64
-	busy, idle             float64
+	busy, idle, steal      float64
+	availKB                float64
 	rxB, rxP, txB, txP     float64
 	udpErrors, udpBufDrops float64
 }
@@ -44,11 +46,16 @@ type sample struct {
 // vmUsage is the relay VM's use over a window.
 type vmUsage struct {
 	// ProcessCPU is the relay's CPU in percent of one core, VMCPU the
-	// whole VM's busy time in percent of all of its cores.
+	// whole VM's busy time in percent of all of its cores, and StealCPU the
+	// part of VMCPU its hypervisor took, as when a burstable VM is out of
+	// credits.
 	ProcessCPU float64 `json:"process_cpu_pct"`
 	VMCPU      float64 `json:"vm_cpu_pct"`
+	StealCPU   float64 `json:"steal_cpu_pct"`
 	Cores      int     `json:"cores"`
 	RSSMB      float64 `json:"rss_mb"`
+	// AvailableMB is the VM's memory still available at the window's end.
+	AvailableMB float64 `json:"available_mb"`
 	// FDs is the relay's open files, -1 when the ssh user can't see them.
 	FDs            int     `json:"fds"`
 	RxMbit         float64 `json:"rx_mbit_per_s"`
@@ -133,7 +140,7 @@ func parseSample(line string) (sample, string) {
 			}
 			nums = append(nums, n)
 		}
-		want := map[string]int{"cpu": 2, "net": 4, "udp": 2}[k]
+		want := map[string]int{"cpu": 3, "net": 4, "udp": 2}[k]
 		if want == 0 {
 			want = 1
 		}
@@ -149,10 +156,12 @@ func parseSample(line string) (sample, string) {
 			s.proc = nums[0]
 		case "rss":
 			s.rssKB = nums[0]
+		case "avail":
+			s.availKB = nums[0]
 		case "fds":
 			s.fds = nums[0]
 		case "cpu":
-			s.busy, s.idle = nums[0], nums[1]
+			s.busy, s.idle, s.steal = nums[0], nums[1], nums[2]
 		case "net":
 			s.rxB, s.rxP, s.txB, s.txP = nums[0], nums[1], nums[2], nums[3]
 		case "udp":
@@ -189,6 +198,7 @@ func (w *watch) between(start, end time.Time) *vmUsage {
 		ProcessCPU:     100 * (b.proc - a.proc) / b.hz / dt,
 		Cores:          int(b.cores),
 		RSSMB:          b.rssKB / 1024,
+		AvailableMB:    b.availKB / 1024,
 		FDs:            int(b.fds),
 		RxMbit:         (b.rxB - a.rxB) * 8 / dt / 1e6,
 		TxMbit:         (b.txB - a.txB) * 8 / dt / 1e6,
@@ -199,6 +209,7 @@ func (w *watch) between(start, end time.Time) *vmUsage {
 	}
 	if total := (b.busy - a.busy) + (b.idle - a.idle); total > 0 {
 		v.VMCPU = 100 * (b.busy - a.busy) / total
+		v.StealCPU = 100 * (b.steal - a.steal) / total
 	}
 	return v
 }
