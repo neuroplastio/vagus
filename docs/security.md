@@ -254,9 +254,12 @@ for a public relay.
 **Capabilities:** the attacker holds a service's `endpoint.pem`.
 
 - **Impact:** the key is the route. The attacker can sign leaves and
-  statements that every client accepts, and once the real connector is
-  offline (the relay refuses a second link for a held route), claim the name
-  and answer in the service's place. Pinning can't tell them apart.
+  statements that every client accepts, and take the route over at any
+  time, even from the running connector (the newest link to prove the key
+  holds the route), then answer in the service's place. Pinning can't tell
+  them apart. A connector that loses its route this way exits with
+  `another connector with this route's key took the route over`: if you
+  didn't start one, treat that line as this threat.
 - **Recovery:** make a new identity (`vagus keygen`). It is a new route ID,
   so a new name: clients learn it the way they learned the first one, such as
   pairing again. Retire the old one.
