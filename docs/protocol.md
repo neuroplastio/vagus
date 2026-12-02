@@ -93,6 +93,15 @@ A statement is a MessagePack map `{statement, signature}`:
 
 A reader decodes the envelope and the statement to find `key`, checks that its route ID is the one expected, then checks the signature over the `statement` bytes as they arrived, never over a re-encoding of them. It uses no other field until both checks pass.
 
+### Passes
+
+A pass is a MessagePack map `{pass, signature}`, at most 256 bytes:
+
+- `pass`: an encoded MessagePack map `{route, client, not_before, not_after}`: the route's 32-byte Ed25519 identity key, the client's 32-byte Ed25519 public key, and its validity as MessagePack timestamps.
+- `signature`: the identity key's Ed25519 signature over `"vagus pass v1\x00"` concatenated with the `pass` bytes.
+
+A request for a ticket with a pass is a `POST /v1/routes/<route-id>` with `Content-Type: application/vnd.vagus.admission+msgpack` and a body of at most 512 bytes, a MessagePack map `{pass, at, signature}`: the pass, the time as a MessagePack timestamp in whole milliseconds, and the client key's Ed25519 signature over `"vagus admission v1\x00"`, the lowercase host `<route-id>.<domain>`, a zero byte, and `at` as 8 big-endian bytes of Unix milliseconds. `pkg/pin/testdata/admissions.json` holds vectors that the Go and JavaScript clients share.
+
 ### Round-trip probe
 
 `connector.Probe` measures one exchange without claiming a route. It opens a fresh connection, sends `hello` with a throwaway key, waits for `challenge`, and closes the connection.

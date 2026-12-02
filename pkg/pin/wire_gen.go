@@ -13,6 +13,105 @@ const (
 )
 
 // DecodeMsg implements msgp.Decodable
+func (z *msgAdmission) DecodeMsg(dc *msgp.Reader) (err error) {
+	var field []byte
+	_ = field
+	var zb0001 uint32
+	zb0001, err = dc.ReadMapHeader()
+	if err != nil {
+		err = msgp.WrapError(err)
+		return
+	}
+	if zb0001 > z5817a858limitMaps {
+		err = msgp.ErrLimitExceeded
+		return
+	}
+	for zb0001 > 0 {
+		zb0001--
+		field, err = dc.ReadMapKeyPtr()
+		if err != nil {
+			err = msgp.WrapError(err)
+			return
+		}
+		switch msgp.UnsafeString(field) {
+		case "pass":
+			z.Pass, err = dc.ReadBytesLimit(z.Pass, 256)
+			if err == nil && z.Pass == nil {
+				z.Pass = []byte{}
+			}
+			if err != nil {
+				err = msgp.WrapError(err, "Pass")
+				return
+			}
+		case "at":
+			z.At, err = dc.ReadTimeUTC()
+			if err != nil {
+				err = msgp.WrapError(err, "At")
+				return
+			}
+		case "signature":
+			z.Signature, err = dc.ReadBytesLimit(z.Signature, 64)
+			if err == nil && z.Signature == nil {
+				z.Signature = []byte{}
+			}
+			if err != nil {
+				err = msgp.WrapError(err, "Signature")
+				return
+			}
+		default:
+			err = dc.Skip()
+			if err != nil {
+				err = msgp.WrapError(err)
+				return
+			}
+		}
+	}
+	return
+}
+
+// EncodeMsg implements msgp.Encodable
+func (z *msgAdmission) EncodeMsg(en *msgp.Writer) (err error) {
+	// map header, size 3
+	// write "pass"
+	err = en.Append(0x83, 0xa4, 0x70, 0x61, 0x73, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteBytes(z.Pass)
+	if err != nil {
+		err = msgp.WrapError(err, "Pass")
+		return
+	}
+	// write "at"
+	err = en.Append(0xa2, 0x61, 0x74)
+	if err != nil {
+		return
+	}
+	err = en.WriteTimeExt(z.At)
+	if err != nil {
+		err = msgp.WrapError(err, "At")
+		return
+	}
+	// write "signature"
+	err = en.Append(0xa9, 0x73, 0x69, 0x67, 0x6e, 0x61, 0x74, 0x75, 0x72, 0x65)
+	if err != nil {
+		return
+	}
+	err = en.WriteBytes(z.Signature)
+	if err != nil {
+		err = msgp.WrapError(err, "Signature")
+		return
+	}
+	return
+}
+
+// Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
+func (z *msgAdmission) Msgsize() (s int) {
+	s = 1 + 5 + msgp.BytesPrefixSize + len(z.Pass) + 3 + msgp.TimeSize + 10 + msgp.BytesPrefixSize + len(z.Signature)
+	return
+}
+
+// DecodeMsg implements msgp.Decodable
 func (z *msgLeaf) DecodeMsg(dc *msgp.Reader) (err error) {
 	var field []byte
 	_ = field
@@ -205,6 +304,121 @@ func (z *msgNoiseKey) Msgsize() (s int) {
 }
 
 // DecodeMsg implements msgp.Decodable
+func (z *msgPass) DecodeMsg(dc *msgp.Reader) (err error) {
+	var field []byte
+	_ = field
+	var zb0001 uint32
+	zb0001, err = dc.ReadMapHeader()
+	if err != nil {
+		err = msgp.WrapError(err)
+		return
+	}
+	if zb0001 > z5817a858limitMaps {
+		err = msgp.ErrLimitExceeded
+		return
+	}
+	for zb0001 > 0 {
+		zb0001--
+		field, err = dc.ReadMapKeyPtr()
+		if err != nil {
+			err = msgp.WrapError(err)
+			return
+		}
+		switch msgp.UnsafeString(field) {
+		case "route":
+			z.Route, err = dc.ReadBytesLimit(z.Route, 32)
+			if err == nil && z.Route == nil {
+				z.Route = []byte{}
+			}
+			if err != nil {
+				err = msgp.WrapError(err, "Route")
+				return
+			}
+		case "client":
+			z.Client, err = dc.ReadBytesLimit(z.Client, 32)
+			if err == nil && z.Client == nil {
+				z.Client = []byte{}
+			}
+			if err != nil {
+				err = msgp.WrapError(err, "Client")
+				return
+			}
+		case "not_before":
+			z.NotBefore, err = dc.ReadTimeUTC()
+			if err != nil {
+				err = msgp.WrapError(err, "NotBefore")
+				return
+			}
+		case "not_after":
+			z.NotAfter, err = dc.ReadTimeUTC()
+			if err != nil {
+				err = msgp.WrapError(err, "NotAfter")
+				return
+			}
+		default:
+			err = dc.Skip()
+			if err != nil {
+				err = msgp.WrapError(err)
+				return
+			}
+		}
+	}
+	return
+}
+
+// EncodeMsg implements msgp.Encodable
+func (z *msgPass) EncodeMsg(en *msgp.Writer) (err error) {
+	// map header, size 4
+	// write "route"
+	err = en.Append(0x84, 0xa5, 0x72, 0x6f, 0x75, 0x74, 0x65)
+	if err != nil {
+		return
+	}
+	err = en.WriteBytes(z.Route)
+	if err != nil {
+		err = msgp.WrapError(err, "Route")
+		return
+	}
+	// write "client"
+	err = en.Append(0xa6, 0x63, 0x6c, 0x69, 0x65, 0x6e, 0x74)
+	if err != nil {
+		return
+	}
+	err = en.WriteBytes(z.Client)
+	if err != nil {
+		err = msgp.WrapError(err, "Client")
+		return
+	}
+	// write "not_before"
+	err = en.Append(0xaa, 0x6e, 0x6f, 0x74, 0x5f, 0x62, 0x65, 0x66, 0x6f, 0x72, 0x65)
+	if err != nil {
+		return
+	}
+	err = en.WriteTimeExt(z.NotBefore)
+	if err != nil {
+		err = msgp.WrapError(err, "NotBefore")
+		return
+	}
+	// write "not_after"
+	err = en.Append(0xa9, 0x6e, 0x6f, 0x74, 0x5f, 0x61, 0x66, 0x74, 0x65, 0x72)
+	if err != nil {
+		return
+	}
+	err = en.WriteTimeExt(z.NotAfter)
+	if err != nil {
+		err = msgp.WrapError(err, "NotAfter")
+		return
+	}
+	return
+}
+
+// Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
+func (z *msgPass) Msgsize() (s int) {
+	s = 1 + 6 + msgp.BytesPrefixSize + len(z.Route) + 7 + msgp.BytesPrefixSize + len(z.Client) + 11 + msgp.TimeSize + 10 + msgp.TimeSize
+	return
+}
+
+// DecodeMsg implements msgp.Decodable
 func (z *msgSigned) DecodeMsg(dc *msgp.Reader) (err error) {
 	var field []byte
 	_ = field
@@ -284,6 +498,89 @@ func (z *msgSigned) EncodeMsg(en *msgp.Writer) (err error) {
 // Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
 func (z *msgSigned) Msgsize() (s int) {
 	s = 1 + 10 + msgp.BytesPrefixSize + len(z.Statement) + 10 + msgp.BytesPrefixSize + len(z.Signature)
+	return
+}
+
+// DecodeMsg implements msgp.Decodable
+func (z *msgSignedPass) DecodeMsg(dc *msgp.Reader) (err error) {
+	var field []byte
+	_ = field
+	var zb0001 uint32
+	zb0001, err = dc.ReadMapHeader()
+	if err != nil {
+		err = msgp.WrapError(err)
+		return
+	}
+	if zb0001 > z5817a858limitMaps {
+		err = msgp.ErrLimitExceeded
+		return
+	}
+	for zb0001 > 0 {
+		zb0001--
+		field, err = dc.ReadMapKeyPtr()
+		if err != nil {
+			err = msgp.WrapError(err)
+			return
+		}
+		switch msgp.UnsafeString(field) {
+		case "pass":
+			z.Pass, err = dc.ReadBytesLimit(z.Pass, 160)
+			if err == nil && z.Pass == nil {
+				z.Pass = []byte{}
+			}
+			if err != nil {
+				err = msgp.WrapError(err, "Pass")
+				return
+			}
+		case "signature":
+			z.Signature, err = dc.ReadBytesLimit(z.Signature, 64)
+			if err == nil && z.Signature == nil {
+				z.Signature = []byte{}
+			}
+			if err != nil {
+				err = msgp.WrapError(err, "Signature")
+				return
+			}
+		default:
+			err = dc.Skip()
+			if err != nil {
+				err = msgp.WrapError(err)
+				return
+			}
+		}
+	}
+	return
+}
+
+// EncodeMsg implements msgp.Encodable
+func (z *msgSignedPass) EncodeMsg(en *msgp.Writer) (err error) {
+	// map header, size 2
+	// write "pass"
+	err = en.Append(0x82, 0xa4, 0x70, 0x61, 0x73, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteBytes(z.Pass)
+	if err != nil {
+		err = msgp.WrapError(err, "Pass")
+		return
+	}
+	// write "signature"
+	err = en.Append(0xa9, 0x73, 0x69, 0x67, 0x6e, 0x61, 0x74, 0x75, 0x72, 0x65)
+	if err != nil {
+		return
+	}
+	err = en.WriteBytes(z.Signature)
+	if err != nil {
+		err = msgp.WrapError(err, "Signature")
+		return
+	}
+	return
+}
+
+// Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
+func (z *msgSignedPass) Msgsize() (s int) {
+	s = 1 + 5 + msgp.BytesPrefixSize + len(z.Pass) + 10 + msgp.BytesPrefixSize + len(z.Signature)
 	return
 }
 

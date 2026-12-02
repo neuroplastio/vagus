@@ -7,13 +7,21 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"errors"
+	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
 	"strings"
 	"time"
+
+	"neuroplast.io/vagus/pkg/pin"
 )
+
+// AdmissionContentType is the media type of a request for a ticket with a route's
+// pass: its body is pin.SignAdmission's, and the relay asks no challenge.
+const AdmissionContentType = "application/vnd.vagus.admission+msgpack"
 
 // Admission configures the public HTTPS route issuer. The TCP listener and the
 // public UDP socket must see the same client IP. ServeAdmitted terminates HTTPS
@@ -42,7 +50,24 @@ type window struct {
 const (
 	maxRateBuckets      = 4096
 	maxIPv6SubnetsPer48 = 32
+	// passesPerMinute is each pass client key's allowance of requests, and
+	// maxPassClients the client keys the relay tracks at once, of which one
+	// route's passes may hold maxPassClientsPerRoute: a route that mints
+	// passes for throwaway keys fills its own share, not the table.
+	passesPerMinute        = 10
+	maxPassClients         = 4096
+	maxPassClientsPerRoute = 1024
 )
+
+// passUse is one pass client key's requests: those in the current minute,
+// and the times it signed, each refused again until it is too old to be
+// taken anyway.
+type passUse struct {
+	route string
+	count int
+	end   time.Time
+	seen  map[int64]time.Time
+}
 
 type issuer struct {
 	Admission
@@ -51,6 +76,9 @@ type issuer struct {
 	tickets map[string]ticket
 	waiting map[netip.Addr]int
 	checks  chan struct{}
+	passes  map[[32]byte]*passUse
+	// passRoutes counts the client keys in passes by route.
+	passRoutes map[string]int
 }
 
 // limiter allows each source (an IPv4 address or IPv6 /64) perMinute
@@ -87,12 +115,14 @@ func newIssuer(policy Admission) (*issuer, error) {
 		policy.AttemptsPerMinute = 30
 	}
 	i := &issuer{
-		Admission: policy,
-		limiter:   newLimiter(policy.AttemptsPerMinute),
-		origins:   map[string]bool{},
-		tickets:   map[string]ticket{},
-		waiting:   map[netip.Addr]int{},
-		checks:    make(chan struct{}, 32),
+		Admission:  policy,
+		limiter:    newLimiter(policy.AttemptsPerMinute),
+		origins:    map[string]bool{},
+		tickets:    map[string]ticket{},
+		waiting:    map[netip.Addr]int{},
+		checks:     make(chan struct{}, 32),
+		passes:     map[[32]byte]*passUse{},
+		passRoutes: map[string]int{},
 	}
 	for _, origin := range policy.Origins {
 		u, err := url.Parse(origin)
@@ -213,6 +243,56 @@ func (i *issuer) expire(now time.Time) {
 		}
 	}
 	i.limiter.expire(now)
+	for k, u := range i.passes {
+		u.expire(now)
+		if len(u.seen) == 0 && !now.Before(u.end) {
+			delete(i.passes, k)
+			if i.passRoutes[u.route]--; i.passRoutes[u.route] <= 0 {
+				delete(i.passRoutes, u.route)
+			}
+		}
+	}
+}
+
+func (u *passUse) expire(now time.Time) {
+	for at, until := range u.seen {
+		if !now.Before(until) {
+			delete(u.seen, at)
+		}
+	}
+}
+
+// usePass takes a request client signed at at with route's pass:
+// http.StatusOK, or StatusUnauthorized for a replay, or
+// StatusTooManyRequests past the client's allowance, the route's share or
+// the table's, until the relay's periodic expiry frees room. i is under the
+// router's lock.
+func (i *issuer) usePass(route string, client []byte, at, now time.Time) int {
+	k := [32]byte(client)
+	u := i.passes[k]
+	if u == nil {
+		if len(i.passes) >= maxPassClients || i.passRoutes[route] >= maxPassClientsPerRoute {
+			return http.StatusTooManyRequests
+		}
+		u = &passUse{route: route, seen: map[int64]time.Time{}}
+		i.passes[k] = u
+		i.passRoutes[route]++
+	}
+	if _, replay := u.seen[at.UnixMilli()]; replay {
+		return http.StatusUnauthorized
+	}
+	if !now.Before(u.end) {
+		u.count, u.end = 0, now.Add(time.Minute)
+		u.expire(now)
+	}
+	if u.count >= passesPerMinute {
+		return http.StatusTooManyRequests
+	}
+	u.count++
+	// A request signed at at is taken through at+AdmissionSkew, so it is
+	// remembered past then; the allowance bounds how many there are.
+	u.seen[at.UnixMilli()] = at.Add(pin.AdmissionSkew + time.Millisecond)
+	return http.StatusOK
 }
 
 func (i *limiter) expire(now time.Time) {
@@ -249,7 +329,7 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if req.Method == http.MethodOptions {
 		w.Header().Set("Access-Control-Allow-Methods", "POST")
-		w.Header().Set("Access-Control-Allow-Headers", "Vagus-Challenge")
+		w.Header().Set("Access-Control-Allow-Headers", "Vagus-Challenge, Content-Type")
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -273,8 +353,47 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
+	// A request with a pass skips the challenge: the pass must be the
+	// route's, valid, and the request signed by its client for this relay,
+	// now, once. One that fails is refused, not challenged; the page asks
+	// again with the challenge.
+	passed := false
+	if media, _, _ := mime.ParseMediaType(req.Header.Get("Content-Type")); media == AdmissionContentType {
+		body, err := io.ReadAll(io.LimitReader(req.Body, pin.MaxAdmission+1))
+		if err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if len(body) > pin.MaxAdmission {
+			w.WriteHeader(http.StatusRequestEntityTooLarge)
+			return
+		}
+		if target == nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		now := time.Now()
+		p, at, err := pin.VerifyAdmission(body, id+r.suffix, now)
+		if err != nil {
+			// The page reads the relay's Date to correct a skewed clock.
+			w.Header().Set("Access-Control-Expose-Headers", "Date")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		r.mu.Lock()
+		status := i.usePass(id, p.Client, at, now)
+		r.mu.Unlock()
+		if status != http.StatusOK {
+			if status == http.StatusTooManyRequests {
+				w.Header().Set("Retry-After", "60")
+			}
+			w.WriteHeader(status)
+			return
+		}
+		passed = true
+	}
 	var token string
-	if i.Verify != nil {
+	if i.Verify != nil && !passed {
 		token = req.Header.Get("Vagus-Challenge")
 		if len(token) == 0 || len(token) > 2048 {
 			w.WriteHeader(http.StatusForbidden)
@@ -285,7 +404,7 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	if i.Verify != nil {
+	if i.Verify != nil && !passed {
 		select {
 		case i.checks <- struct{}{}:
 		default:

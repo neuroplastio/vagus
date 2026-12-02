@@ -200,16 +200,77 @@ test("statement fetches and verifies; fetchStatement is null without one", async
 
 test("ticket asks the relay once and returns only a well-formed label", async t => {
   const label = "c".repeat(32);
+  const url = "https://" + good.route + ".relay.example/echo";
   const calls = [];
   const mock = t.mock.method(globalThis, "fetch", async (request, init) => {
     calls.push([request.href, init.method, init.headers["Vagus-Challenge"]]);
     return new Response(label, { status: 201 });
   });
-  assert.equal(await ticket("https://relay.example", good.route, { getChallenge: async () => "token" }), label);
+  assert.equal(await ticket("https://relay.example", url, { getChallenge: async () => "token" }), label);
   assert.deepEqual(calls, [["https://relay.example/v1/routes/" + good.route, "POST", "token"]]);
-  await assert.rejects(ticket("https://relay.example", "not a route"), TypeError);
+  await assert.rejects(ticket("https://relay.example", "https://not-a-route.relay.example/"), TypeError);
   mock.mock.mockImplementation(async () => new Response("../" + label, { status: 201 }));
-  await assert.rejects(ticket("https://relay.example", good.route), /invalid admission response/);
+  await assert.rejects(ticket("https://relay.example", url), /invalid admission response/);
+});
+
+// The admissions package pin's Go tests check: the message a pass's key
+// signs and the body sent must be the bytes the relay opens.
+const admissions = JSON.parse(readFileSync(new URL("../../pin/testdata/admissions.json", import.meta.url)));
+
+test("a pass is sent as package pin encodes it, and asks no challenge", async t => {
+  for (const v of admissions) {
+    t.mock.timers.enable({ apis: ["Date"], now: new Date(v.at).getTime() });
+    let sent;
+    t.mock.method(globalThis, "fetch", async (request, init) => {
+      sent = init;
+      return new Response("e".repeat(32), { status: 201 });
+    });
+    const signed = [];
+    const sign = async m => { signed.push(toHex(m)); return hex(v.signature); };
+    const getChallenge = async () => assert.fail("challenged");
+    await ticket("https://control.example", "https://" + v.host + "/x", { pass: hex(v.pass), signAdmission: sign, getChallenge });
+    assert.deepEqual(signed, [v.message], v.name);
+    assert.equal(toHex(sent.body), v.body, v.name);
+    assert.equal(sent.headers["Content-Type"], "application/vnd.vagus.admission+msgpack");
+    t.mock.timers.reset();
+    t.mock.restoreAll();
+  }
+});
+
+test("a clock off the relay's signs again on the relay's time", async t => {
+  const url = "https://" + good.route + ".relay.example/echo";
+  const relayNow = Date.parse("2030-01-01T10:00:00Z");
+  const signedAt = [];
+  t.mock.method(globalThis, "fetch", async () =>
+    new Response("a".repeat(32), { status: signedAt.length === 1 ? 401 : 201, headers: { Date: new Date(relayNow).toUTCString() } }));
+  const signAdmission = async m => {
+    signedAt.push(Number(new DataView(m.buffer).getBigUint64(m.length - 8)));
+    return new Uint8Array(64);
+  };
+  assert.equal(await ticket("https://relay.example", url, { pass: new Uint8Array(8), signAdmission }), "a".repeat(32));
+  assert.equal(signedAt.length, 2);
+  assert.equal(signedAt[1], relayNow);
+});
+
+test("a refused pass falls back to the challenge; other failures don't", async t => {
+  const url = "https://" + good.route + ".relay.example/echo";
+  const sign = async () => new Uint8Array(64);
+  const statuses = [401, 201];
+  const seen = [];
+  const mock = t.mock.method(globalThis, "fetch", async (request, init) => {
+    seen.push(init.headers["Vagus-Challenge"] ?? init.headers["Content-Type"]);
+    return new Response("f".repeat(32), { status: statuses.shift() });
+  });
+  assert.equal(await ticket("https://relay.example", url, { pass: new Uint8Array(8), signAdmission: sign, getChallenge: async () => "token" }), "f".repeat(32));
+  assert.deepEqual(seen, ["application/vnd.vagus.admission+msgpack", "token"]);
+  // Past the allowance, the same; and a refusal after a refused pass says so.
+  mock.mock.mockImplementation(async (request, init) => new Response(null, { status: init.body ? 429 : 403 }));
+  await assert.rejects(ticket("https://relay.example", url, { pass: new Uint8Array(8), signAdmission: sign }), /refused the pass \(HTTP 429\).*HTTP 403/);
+  // Other failures of the pass's request don't fall back.
+  mock.mock.mockImplementation(async () => new Response(null, { status: 404 }));
+  await assert.rejects(ticket("https://relay.example", url, { pass: new Uint8Array(8), signAdmission: sign, getChallenge: async () => assert.fail("challenged") }), /HTTP 404/);
+  await assert.rejects(ticket("https://relay.example", url, { pass: new Uint8Array(8) }), TypeError);
+  await assert.rejects(ticket("https://relay.example", url, { pass: new Uint8Array(8), signAdmission: async () => new Uint8Array(3) }), TypeError);
 });
 
 test("a ticket from ticket() dials without asking again", async t => {

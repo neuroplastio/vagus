@@ -73,50 +73,132 @@ function routeOf(url) {
   return { target, id };
 }
 
-async function admittedURL(target, id, api, getChallenge, signal) {
-  return withTicket(target, await ticket(api.href, id, { getChallenge, signal }));
-}
-
 function withTicket(target, label) {
   const admitted = new URL(target);
   admitted.hostname = label + "." + admitted.hostname;
   return admitted.href;
 }
 
-// ticket asks the relay at relayURL (run with -allow-origins) to admit this
-// page to route id once, and returns the ticket: a WebTransport dial puts it
-// before the route ID in the hostname, and a WebSocket session dials
-// /v1/sessions/<ticket>. getChallenge supplies the relay's challenge when it
-// requires one. A ticket lasts 30 seconds, from this page's address only.
-export async function ticket(relayURL, id, { getChallenge, signal } = {}) {
-  const api = relayOrigin(relayURL);
-  if (!ROUTE.test(id)) throw new TypeError("expected a route ID");
-  const headers = {};
-  if (getChallenge) {
-    // A canceled dial must also settle if the widget is awaiting user input.
-    let abort;
-    const canceled = new Promise((_, reject) => {
-      abort = () => reject(signal.reason);
-      signal?.addEventListener("abort", abort, { once: true });
-    });
-    try {
-      const token = await Promise.race([getChallenge(id, signal), canceled]);
-      if (typeof token !== "string" || token.length === 0 || token.length > 2048) {
-        throw new TypeError("getChallenge must resolve to a non-empty challenge token");
-      }
-      headers["Vagus-Challenge"] = token;
-    } finally {
-      signal?.removeEventListener("abort", abort);
-    }
+const ADMISSION_CONTEXT = new TextEncoder().encode("vagus admission v1\0");
+const ADMISSION_TYPE = "application/vnd.vagus.admission+msgpack";
+
+// admissionMessage is what a pass's client key signs to ask the relay for a
+// ticket to host at at (Unix milliseconds), as package pin defines it.
+function admissionMessage(host, at) {
+  const name = new TextEncoder().encode(host.toLowerCase());
+  const m = new Uint8Array(ADMISSION_CONTEXT.length + name.length + 9);
+  m.set(ADMISSION_CONTEXT);
+  m.set(name, ADMISSION_CONTEXT.length);
+  new DataView(m.buffer).setBigUint64(m.length - 8, BigInt(at));
+  return m;
+}
+
+// encodeAdmission writes the request body package pin's msgp codec reads: a
+// map of the pass, the time as a msgpack timestamp, and the signature.
+function encodeAdmission(pass, at, signature) {
+  const out = [0x83];
+  const str = s => out.push(0xa0 | s.length, ...new TextEncoder().encode(s));
+  const bin = b => {
+    if (b.length < 256) out.push(0xc4, b.length);
+    else out.push(0xc5, b.length >> 8, b.length & 0xff);
+    out.push(...b);
+  };
+  const sec = Math.floor(at / 1000), nsec = (at % 1000) * 1e6;
+  str("pass"); bin(pass);
+  str("at");
+  const t = new DataView(new ArrayBuffer(8));
+  if (nsec === 0 && sec < 2 ** 32) {
+    t.setUint32(0, sec);
+    out.push(0xd6, 0xff, ...new Uint8Array(t.buffer, 0, 4));
+  } else {
+    t.setUint32(0, nsec * 4 + Math.floor(sec / 2 ** 32));
+    t.setUint32(4, sec % 2 ** 32);
+    out.push(0xd7, 0xff, ...new Uint8Array(t.buffer));
   }
-  const response = await fetch(new URL("/v1/routes/" + id, api), {
-    method: "POST", mode: "cors", credentials: "omit", cache: "no-store",
-    redirect: "error", referrerPolicy: "no-referrer", headers, signal,
+  str("signature"); bin(signature);
+  return new Uint8Array(out);
+}
+
+// untilAborted settles as promise does, or rejects when signal aborts: a
+// widget or a key waiting on the person must not hold a canceled dial.
+async function untilAborted(promise, signal) {
+  if (!signal) return promise;
+  signal.throwIfAborted();
+  let abort;
+  const canceled = new Promise((_, reject) => {
+    abort = () => reject(signal.reason);
+    signal.addEventListener("abort", abort, { once: true });
   });
+  try {
+    return await Promise.race([promise, canceled]);
+  } finally {
+    signal.removeEventListener("abort", abort);
+  }
+}
+
+async function admit(api, id, headers, body, signal) {
+  return fetch(new URL("/v1/routes/" + id, api), {
+    method: "POST", mode: "cors", credentials: "omit", cache: "no-store",
+    redirect: "error", referrerPolicy: "no-referrer", headers, body, signal,
+  });
+}
+
+async function ticketLabel(response) {
   if (response.status !== 201) throw new Error("route admission failed (HTTP " + response.status + ")");
   const label = await response.text();
   if (!TICKET.test(label)) throw new Error("invalid admission response");
   return label;
+}
+
+// ticket asks the relay at relayURL (run with -allow-origins) to admit this
+// page once to the route url names, https://<route ID>.<domain>/..., and
+// returns the ticket: a WebTransport dial puts it before the route ID in the
+// hostname, and a WebSocket session dials /v1/sessions/<ticket>. A ticket
+// lasts 30 seconds, from this page's address only.
+//
+// With pass, the route's pass for this page, and signAdmission, which signs
+// with the pass's client key, the relay asks no challenge. If it refuses the
+// pass (expired, not the route's, or past its allowance), ticket asks again as
+// without one: getChallenge supplies the relay's challenge when it requires
+// one.
+export async function ticket(relayURL, url, { pass, signAdmission, getChallenge, signal } = {}) {
+  const api = relayOrigin(relayURL);
+  const { target, id } = routeOf(url);
+  let refused = "";
+  if (pass !== undefined) {
+    if (!(pass instanceof Uint8Array) || pass.length === 0 || pass.length > 256 || typeof signAdmission !== "function") {
+      throw new TypeError("a pass is at most 256 bytes, with a signAdmission function");
+    }
+    const withPass = async at => {
+      const signature = await untilAborted(signAdmission(admissionMessage(target.hostname, at)), signal);
+      if (!(signature instanceof Uint8Array) || signature.length !== 64) {
+        throw new TypeError("signAdmission must resolve to a 64-byte Ed25519 signature");
+      }
+      return admit(api, id, { "Content-Type": ADMISSION_TYPE }, encodeAdmission(pass, at, signature), signal);
+    };
+    let response = await withPass(Date.now());
+    // A clock more than a minute off the relay's: sign once more on its time.
+    const relayNow = Date.parse(response.headers.get("Date") ?? "");
+    if (response.status === 401 && Math.abs(relayNow - Date.now()) > 60_000) {
+      response = await withPass(relayNow);
+    }
+    if (response.status !== 401 && response.status !== 429) return ticketLabel(response);
+    refused = "the relay refused the pass (HTTP " + response.status + "); ";
+  }
+  const headers = {};
+  if (getChallenge) {
+    const token = await untilAborted(getChallenge(id, signal), signal);
+    if (typeof token !== "string" || token.length === 0 || token.length > 2048) {
+      throw new TypeError("getChallenge must resolve to a non-empty challenge token");
+    }
+    headers["Vagus-Challenge"] = token;
+  }
+  try {
+    return await ticketLabel(await admit(api, id, headers, undefined, signal));
+  } catch (e) {
+    if (refused && e instanceof Error && !(e instanceof TypeError)) e.message = refused + e.message;
+    throw e;
+  }
 }
 
 // dial opens a WebTransport session to url, https://<route ID>.<domain>/...,
@@ -132,10 +214,11 @@ export async function ticket(relayURL, id, { getChallenge, signal } = {}) {
 // else does.
 //
 // admission: true asks relayURL for a ticket first (a relay run with
-// -allow-origins); getChallenge supplies its challenge when one is required.
-// A ticket from ticket() is dialed with instead of asking for one.
+// -allow-origins); pass and signAdmission, the route's pass, skip its challenge, and
+// getChallenge supplies it when one is required (see ticket). A ticket from
+// ticket() is dialed with instead of asking for one.
 export async function dial(url, {
-  relayURL, admission = false, getChallenge, ticket: label, statement, certificateHashes,
+  relayURL, admission = false, getChallenge, pass, signAdmission, ticket: label, statement, certificateHashes,
   trustRelayOperator = false, signal, now = new Date(),
 } = {}) {
   signal?.throwIfAborted();
@@ -176,7 +259,7 @@ export async function dial(url, {
     options.allowPooling = false;
   }
   const dialURL = label !== undefined ? withTicket(target, label)
-    : admission ? await admittedURL(target, id, api, getChallenge, signal) : target.href;
+    : admission ? withTicket(target, await ticket(api.href, target.href, { pass, signAdmission, getChallenge, signal })) : target.href;
   signal?.throwIfAborted();
   const session = new WebTransport(dialURL, options);
   // A handshake failure rejects both ready and closed. Callers await ready here.
@@ -417,6 +500,6 @@ function decodeStatement(b) {
 export function install(options = {}) {
   globalThis.vagusDial = (url, opts) => dial(url, { ...options, ...opts });
   globalThis.vagusFetchStatement = (relayURL, id, opts) => fetchStatement(relayURL, id, opts);
-  globalThis.vagusTicket = (relayURL, id, opts) =>
-    ticket(relayURL, id, { getChallenge: options.getChallenge, ...opts });
+  globalThis.vagusTicket = (relayURL, url, opts) =>
+    ticket(relayURL, url, { getChallenge: options.getChallenge, ...opts });
 }

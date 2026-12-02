@@ -43,7 +43,7 @@ Encryption prevents eavesdropping, while certificate pinning prevents impersonat
 
 - **Behind a UDP block, Noise instead.** A page that can't use WebTransport can reach a connector that accepts sessions through a WebSocket to the relay. That WebSocket's TLS ends at the relay; inside it, the page runs Noise NK to a static key the signed statement lists, bound to the route ID, so the relay still can't read or answer the session.
 
-The relay sees server names, client and connector IP addresses and ports, packet sizes, counts, direction, and timing, and the `Origin` of a WebSocket session, which it reports to the connector. It can drop or delay traffic. Clients that opt out of pinning trust the relay operator. If an identity key leaks, generate a new key, which produces a new route ID. See [Security and threat model](docs/security.md) for the full analysis, including host loss and relay credential leaks.
+The relay sees server names, client and connector IP addresses and ports, packet sizes, counts, direction, and timing, the `Origin` of a WebSocket session, which it reports to the connector, and the client key of a route's pass, which lets it link one client's ticket requests across networks. It can drop or delay traffic. Clients that opt out of pinning trust the relay operator. If an identity key leaks, generate a new key, which produces a new route ID. See [Security and threat model](docs/security.md) for the full analysis, including host loss and relay credential leaks.
 
 ## Try it locally
 

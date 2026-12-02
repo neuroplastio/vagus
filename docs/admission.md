@@ -58,6 +58,31 @@ Every relay HTTPS listener serves each route's statement at `GET /v1/statements/
 
 Limits: 8 outstanding tickets per IP, 4,096 outstanding tickets total, and 4,096 rate-limit buckets total. The default issuance rate is 30 attempts per minute per IPv4 address or IPv6 `/64`. HTTP `429` indicates rate or capacity pressure. Clients behind a shared NAT share one IPv4 allowance, and mobile IP changes require a new dial. Fetch Metadata and the `h3` ALPN filter casual non-browser clients but can be forged by custom native clients. Admission authorizes a UDP route to one service. The service remains responsible for checking WebTransport `Origin` headers and authenticating application users.
 
+## Passes for known clients
+
+A route can vouch for its own clients, such as paired devices, so they skip the challenge. The service signs a pass with its identity key, `pin.SignPass(identity, clientKey, notBefore, notAfter)`, for a client's Ed25519 public key, and hands it to the client over its own channel. The client keeps its private key to itself, in a browser as a non-extractable WebCrypto key.
+
+The client asks for a ticket with a `POST` whose body (`Content-Type: application/vnd.vagus.admission+msgpack`, at most 512 bytes) holds the pass, the time, and the client key's signature over that time and the host it dials, `<route-id>.<domain>` ([format](protocol.md#passes)). The relay issues a ticket without a challenge if:
+
+- the route's identity key signed the pass, and the pass is valid now;
+- the client key signed the request for this relay's domain, within 2 minutes of the relay's clock;
+- the relay hasn't taken a request with that client key and time before; and
+- the client key has made fewer than 10 such requests in the past minute.
+
+A refused pass gets HTTP `401`, or `429` past the client key's allowance or the table's (4,096 client keys, at most 1,024 for one route), and the browser client asks again with the challenge. After a `401`, a client whose clock is more than a minute off the relay's `Date` signs once more on the relay's time. The `Origin` check, Fetch Metadata, the per-address rate, and the ticket limits apply as without a pass.
+
+```js
+const session = await dial(backendURL, {
+  relayURL: "https://control.relay.example.com",
+  admission: true,
+  pass,                                  // from the service
+  signAdmission: m => crypto.subtle.sign("Ed25519", clientKey.privateKey, m).then(s => new Uint8Array(s)),
+  getChallenge,                          // if the pass is refused
+});
+```
+
+In TinyGo, set `browser.Options.Pass` and `SignAdmission`. A pass only skips the challenge: the service still decides what the client may do once connected, so revoking a client means refusing it there and issuing it no new pass. A pass shows the relay a client key that stays the same across the client's requests, so the relay can link them across addresses and networks.
+
 ## Turnstile verification
 
 To raise the cost of automated clients, configure a Cloudflare Turnstile widget for your allowed page hostnames. Mount the widget secret file read-only on the relay host and pass `-turnstile-secret-file=/run/secrets/turnstile`. Place the public site key in your web page. When configured, every ticket request must pass Turnstile verification. Cloudflare receives the challenge token and client IP. When unconfigured, the relay makes no outbound verification requests.

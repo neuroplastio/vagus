@@ -116,6 +116,8 @@ export type DialOptions = {
   relayURL?: string;             // the relay's HTTPS origin
   admission?: boolean;           // ask relayURL for a ticket first
   getChallenge?: (route: string, signal?: AbortSignal) => Promise<string>;
+  pass?: Uint8Array;             // the route's pass for this page: no challenge
+  signAdmission?: (message: Uint8Array) => Promise<Uint8Array>; // with the pass's client key
   ticket?: string;               // a ticket from ticket(), instead of admission
   statement?: Uint8Array;        // the route's statement, checked here
   certificateHashes?: Uint8Array[]; // digests the page already trusts
@@ -124,8 +126,8 @@ export type DialOptions = {
   now?: Date;
 };
 export function dial(url: string, options?: DialOptions): Promise<WebTransport>;
-export type TicketOptions = Pick<DialOptions, "getChallenge" | "signal">;
-export function ticket(relayURL: string, id: string, options?: TicketOptions): Promise<string>;
+export type TicketOptions = Pick<DialOptions, "pass" | "signAdmission" | "getChallenge" | "signal">;
+export function ticket(relayURL: string, url: string, options?: TicketOptions): Promise<string>;
 export function fetchStatement(relayURL: string, id: string, options?: { signal?: AbortSignal }): Promise<Uint8Array | null>;
 export function statement(relayURL: string, id: string, options?: { signal?: AbortSignal; now?: Date }): Promise<Statement>;
 export function verifyStatement(bytes: Uint8Array, id: string, now?: Date): Promise<Statement>;
@@ -135,7 +137,8 @@ export function install(options?: Omit<DialOptions, "signal" | "ticket" | "state
 
 - **`dial(url, options)`:** Connects to `https://<route-id>.<domain>/...`. Pinned sessions disable connection pooling (`allowPooling: false`). `signal` bounds the statement fetch, admission request, challenge callback, and handshake. Aborting after the session connects closes it.
 - **`admission`:** For relays configured with `-allow-origins`, requests a single-use ticket from `relayURL` and dials `<ticket>.<route-id>.<domain>`. See [Browser admission](admission.md).
-- **`ticket(relayURL, id)`:** Requests one admission ticket for route `id` and returns its label, as `dial` does with `admission`. Pass it to `dial` as `ticket`, without `admission`, to run the challenge before dialing. A ticket is used once, within 30 seconds, from the same address.
+- **`pass`, `signAdmission`:** With `admission`, a route's pass skips the challenge; a refused pass falls back to `getChallenge`. See [Passes for known clients](admission.md#passes-for-known-clients).
+- **`ticket(relayURL, url)`:** Requests one admission ticket for the route `url` names and returns its label, as `dial` does with `admission`. Pass it to `dial` as `ticket`, without `admission`, to run the challenge before dialing. A ticket is used once, within 30 seconds, from the same address.
 - **WebTransport only:** `dial` has no fallback; it returns a `WebTransport`. The fallback lives in `pkg/browser`.
 - **`fetchStatement` / `statement` / `verifyStatement`:** `fetchStatement` returns raw statement bytes or `null`. `statement` fetches and verifies them. `verifyStatement` verifies bytes you already hold.
 
@@ -179,6 +182,8 @@ stream, err := session.OpenStream()
 type Options struct {
 	RelayURL           string     // the relay's HTTPS origin
 	Admission          bool       // ask RelayURL for a ticket first
+	Pass               []byte     // the route's pass: no challenge
+	SignAdmission      func(message []byte) ([]byte, error) // with the pass's client key
 	Statement          []byte     // the route's statement, checked with pin.Verify
 	CertificateHashes  [][32]byte // digests the page already trusts
 	TrustRelayOperator bool       // browser PKI when there is no pin

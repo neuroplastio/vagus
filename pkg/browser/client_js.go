@@ -84,7 +84,13 @@ type Options struct {
 	RelayURL string
 	// Admission asks RelayURL for a ticket first, for a relay run with
 	// -allow-origins. Install a getChallenge callback when it requires one.
-	Admission          bool
+	Admission bool
+	// Pass is the route's pass for this page, from the service, and
+	// SignAdmission signs with the pass's client key: with both, admission
+	// asks no challenge. A pass the relay refuses falls back to the
+	// challenge.
+	Pass               []byte
+	SignAdmission      func(message []byte) ([]byte, error)
 	Statement          []byte
 	CertificateHashes  [][32]byte
 	TrustRelayOperator bool
@@ -176,17 +182,17 @@ func Dial(ctx context.Context, url string, opts Options) (*Session, error) {
 	if len(hashes) == 0 && !opts.TrustRelayOperator {
 		return nil, ErrNoStatement
 	}
-	if opts.WebTransportOnly || opts.RelayURL == "" || noiseKey == nil {
-		return dialWebTransport(ctx, url, opts, hashes, "")
-	}
 	// A challenge the page answers takes as long as the person does: the
 	// fallback's timer starts once WebTransport's ticket is in hand.
 	var ticket string
 	if opts.Admission {
 		var err error
-		if ticket, err = fetchTicket(ctx, opts.RelayURL, route); err != nil {
+		if ticket, err = fetchTicket(ctx, opts, url); err != nil {
 			return nil, err
 		}
+	}
+	if opts.WebTransportOnly || opts.RelayURL == "" || noiseKey == nil {
+		return dialWebTransport(ctx, url, opts, hashes, ticket)
 	}
 	return race(ctx,
 		func(ctx context.Context) (*Session, error) { return dialWebTransport(ctx, url, opts, hashes, ticket) },
@@ -285,7 +291,7 @@ func dialWebSocket(ctx context.Context, rawURL string, opts Options, route strin
 	}
 	label := route
 	if opts.Admission {
-		if label, err = fetchTicket(ctx, opts.RelayURL, route); err != nil {
+		if label, err = fetchTicket(ctx, opts, rawURL); err != nil {
 			return nil, err
 		}
 	}
@@ -301,8 +307,9 @@ func dialWebSocket(ctx context.Context, rawURL string, opts Options, route strin
 	return &Session{sess: s, done: s.Done()}, nil
 }
 
-// fetchTicket asks the relay for an admission ticket through client.mjs.
-func fetchTicket(ctx context.Context, relayURL, route string) (string, error) {
+// fetchTicket asks the relay for an admission ticket to url's route through
+// client.mjs, with opts's pass if it has one.
+func fetchTicket(ctx context.Context, opts Options, url string) (string, error) {
 	fetch := js.Global().Get("vagusTicket")
 	if fetch.Type() != js.TypeFunction {
 		return "", errNotInstalled
@@ -310,8 +317,25 @@ func fetchTicket(ctx context.Context, relayURL, route string) (string, error) {
 	controller := js.Global().Get("AbortController").New()
 	o := js.Global().Get("Object").New()
 	o.Set("signal", controller.Get("signal"))
+	if opts.Pass != nil {
+		if opts.SignAdmission == nil {
+			return "", errors.New("browser: a Pass needs SignAdmission")
+		}
+		sign := asyncFunc(func(arg js.Value) (js.Value, error) {
+			msg := make([]byte, arg.Length())
+			js.CopyBytesToGo(msg, arg)
+			sig, err := opts.SignAdmission(msg)
+			if err != nil {
+				return js.Undefined(), err
+			}
+			return bytesToJS(sig), nil
+		})
+		defer sign.Release()
+		o.Set("pass", bytesToJS(opts.Pass))
+		o.Set("signAdmission", sign)
+	}
 	select {
-	case r := <-observe(fetch.Invoke(relayURL, route, o)):
+	case r := <-observe(fetch.Invoke(opts.RelayURL, url, o)):
 		if r.err != nil {
 			return "", r.err
 		}
@@ -408,6 +432,32 @@ func (s *Session) Close() error {
 	}
 	s.transport.Call("close")
 	return nil
+}
+
+// asyncFunc is fn as a JavaScript function that returns a promise, run on a
+// goroutine of its own so it may wait on other promises.
+func asyncFunc(fn func(js.Value) (js.Value, error)) js.Func {
+	return js.FuncOf(func(_ js.Value, args []js.Value) any {
+		arg := js.Undefined()
+		if len(args) > 0 {
+			arg = args[0]
+		}
+		executor := js.FuncOf(func(_ js.Value, settle []js.Value) any {
+			resolve, reject := settle[0], settle[1]
+			go func() {
+				v, err := fn(arg)
+				if err != nil {
+					reject.Invoke(js.Global().Get("Error").New(err.Error()))
+					return
+				}
+				resolve.Invoke(v)
+			}()
+			return nil
+		})
+		// The Promise constructor runs the executor before it returns.
+		defer executor.Release()
+		return js.Global().Get("Promise").New(executor)
+	})
 }
 
 func bytesToJS(b []byte) js.Value {

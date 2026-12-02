@@ -114,6 +114,7 @@ flowchart LR
 | Relay TLS private key | Relay host | Authenticates `-control` to connectors and the HTTPS listener to browsers, for the relay's own hostnames only. |
 | Relay ACME account key | Relay host (when using ACME) | Issues and revokes the relay certificate. |
 | Turnstile secret | Relay host (when Turnstile is enabled) | Verifies browser challenge tokens with Cloudflare Siteverify. |
+| Pass client key | The client (a browser's non-extractable WebCrypto key) | Signs each request for a ticket with a route's pass, so the pass alone admits nobody. |
 
 ### Channel-bound admission
 
@@ -133,7 +134,7 @@ See [Control link and admission (`vagus/1`)](protocol.md#control-link-and-admiss
 
 **Capabilities:** Full control of `vagus relay`, its keys, and all traffic traversing `-public`, `-control`, and its HTTPS listener.
 
-- **Sees:** Server names (`<route-id>.<domain>`), client and connector IP addresses and ports, packet sizes, counts, direction, timing, public route statements, and the `Origin` and URL of browser sessions over WebSocket.
+- **Sees:** Server names (`<route-id>.<domain>`), client and connector IP addresses and ports, packet sizes, counts, direction, timing, public route statements, the `Origin` and URL of browser sessions over WebSocket, and the client key of a route's pass, which stays the same across that client's requests.
 - **Can do:** Drop, delay, reorder, duplicate, or corrupt datagrams; refuse admission or disconnect connectors; withhold statements or serve older signed statements; send fabricated datagrams down a connector's link to its configured `-backend`.
 - **Cannot do (for pinning clients):** Decrypt application traffic, HTTP/3 headers, WebTransport payloads, or WebSocket sessions' Noise traffic; impersonate the service; forge statements; reach any host or port other than `-backend`.
 - **For clients opting out of pinning:** The relay operator can impersonate the service (see [Opting out of pinning](#opting-out-of-pinning)).
@@ -168,6 +169,7 @@ Built-in bounds in `pkg/relay` and `pkg/connector/protocol`:
 | Connector outbound queue | 128 packets, dropped when full | Prevents one stalled connector from blocking others |
 | Control messages | Per-field limits checked before allocation (at most 4 KiB), 10-second handshake deadline, 2 concurrent streams | Bounds pre-admission memory |
 | Statement reads | 120 per minute per IPv4 address or IPv6 `/64` across 4,096 buckets | Limits HTTPS statement load per source |
+| Ticket requests with a pass | Body at most 512 bytes; 10 per minute per client key, 4,096 client keys and 1,024 for one route; each signed time taken once, within 2 minutes | Bounds challenge-free admission per pass and replay of a captured request |
 
 **Residual risk:** Pending and active route tables are shared across all routes, so distributed spoofed Initial floods can exhaust table capacity. Apply UDP rate limiting at the network edge on public relays.
 

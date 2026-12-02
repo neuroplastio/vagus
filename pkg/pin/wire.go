@@ -36,3 +36,26 @@ type msgNoiseKey struct {
 	NotBefore time.Time `msg:"not_before"`
 	NotAfter  time.Time `msg:"not_after"`
 }
+
+// A pass travels signed as a statement does: msgSignedPass holds the encoded
+// msgPass and the route's identity key's signature over it.
+type msgSignedPass struct {
+	Pass      []byte `msg:"pass,limit=160"`
+	Signature []byte `msg:"signature,limit=64"`
+}
+
+type msgPass struct {
+	Route     []byte    `msg:"route,limit=32"`  // the route's identity key
+	Client    []byte    `msg:"client,limit=32"` // the client's Ed25519 key
+	NotBefore time.Time `msg:"not_before"`
+	NotAfter  time.Time `msg:"not_after"`
+}
+
+// msgAdmission is the body of a request for a ticket with a pass: the pass,
+// when the client signed, and the client key's signature over
+// the admission message (docs/protocol.md, Passes).
+type msgAdmission struct {
+	Pass      []byte    `msg:"pass,limit=256"`
+	At        time.Time `msg:"at"`
+	Signature []byte    `msg:"signature,limit=64"`
+}

@@ -1,0 +1,122 @@
+package relay
+
+import (
+	"bytes"
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"net/http"
+	"net/http/httptest"
+	"net/netip"
+	"testing"
+	"time"
+
+	"neuroplast.io/vagus/pkg/pin"
+)
+
+// A route's pass skips the challenge, once per signed request, within the
+// client's allowance; a bad one is refused, never challenged.
+func TestPassSkipsTheChallenge(t *testing.T) {
+	const origin = "https://app.example"
+	routePub, routeKey, _ := ed25519.GenerateKey(rand.Reader)
+	clientPub, clientKey, _ := ed25519.GenerateKey(rand.Reader)
+	_, otherKey, _ := ed25519.GenerateKey(rand.Reader)
+	id := pin.RouteID(routePub)
+	ip := netip.MustParseAddr("192.0.2.1")
+	challenged := 0
+	i, err := newIssuer(Admission{Origins: []string{origin}, AttemptsPerMinute: 100, Verify: func(context.Context, string, string, string, netip.Addr) bool {
+		challenged++
+		return false
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := router{issuer: i, endpoints: map[string]*connector{id: new(connector)}, suffix: ".relay.example"}
+	now := time.Now()
+	pass, err := pin.SignPass(routeKey, clientPub, now.Add(-time.Hour), now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := func(pass []byte, host string, at time.Time, k ed25519.PrivateKey) []byte {
+		b, err := pin.SignAdmission(pass, host, at, func(m []byte) ([]byte, error) { return ed25519.Sign(k, m), nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	post := func(b []byte) int {
+		req := httptest.NewRequest(http.MethodPost, "/v1/routes/"+id, bytes.NewReader(b))
+		req.RemoteAddr = netip.AddrPortFrom(ip, 4321).String()
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Sec-Fetch-Mode", "cors")
+		req.Header.Set("Sec-Fetch-Dest", "empty")
+		req.Header.Set("Content-Type", AdmissionContentType)
+		res := httptest.NewRecorder()
+		r.ServeHTTP(res, req)
+		if res.Code == http.StatusCreated && i.consume(res.Body.String(), ip, time.Now()) == nil {
+			t.Fatal("a ticket the pass got didn't admit")
+		}
+		return res.Code
+	}
+	host := id + ".relay.example"
+	good := body(pass, host, now, clientKey)
+	if code := post(good); code != http.StatusCreated {
+		t.Fatalf("a good pass: %d", code)
+	}
+	if code := post(good); code != http.StatusUnauthorized {
+		t.Fatalf("a replay: %d", code)
+	}
+	foreign, _ := pin.SignPass(otherKey, clientPub, now.Add(-time.Hour), now.Add(time.Hour))
+	expired, _ := pin.SignPass(routeKey, clientPub, now.Add(-2*time.Hour), now.Add(-time.Hour))
+	for name, b := range map[string][]byte{
+		"another route's pass":     body(foreign, host, now.Add(time.Millisecond), clientKey),
+		"an expired pass":          body(expired, host, now.Add(2*time.Millisecond), clientKey),
+		"signed for another relay": body(pass, id+".other.example", now.Add(3*time.Millisecond), clientKey),
+		"signed with another key":  body(pass, host, now.Add(4*time.Millisecond), otherKey),
+		"signed too long ago":      body(pass, host, now.Add(-3*time.Minute), clientKey),
+		"not an admission":         []byte("not msgpack"),
+	} {
+		if code := post(b); code != http.StatusUnauthorized {
+			t.Fatalf("%s: %d", name, code)
+		}
+	}
+	if code := post(make([]byte, pin.MaxAdmission+1)); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("an oversize body: %d", code)
+	}
+	if u := i.passes[[32]byte(clientPub)]; u.count != 1 {
+		t.Fatalf("%d requests counted", u.count)
+	}
+	if challenged != 0 {
+		t.Fatal("a request with a pass was challenged")
+	}
+	// The client's allowance: one good request above, nine more.
+	for n := 1; ; n++ {
+		code := post(body(pass, host, now.Add(time.Duration(10+n)*time.Millisecond), clientKey))
+		if code == http.StatusTooManyRequests {
+			if n != passesPerMinute {
+				t.Fatalf("the allowance ran out after %d", n)
+			}
+			break
+		}
+		if code != http.StatusCreated || n > passesPerMinute {
+			t.Fatalf("request %d: %d", n, code)
+		}
+	}
+	// One route's passes fill their share of the table, not the table.
+	for n := range maxPassClientsPerRoute + 1 {
+		var k [32]byte
+		k[0], k[1], k[2] = 0xfe, byte(n>>8), byte(n)
+		got := i.usePass("other", k[:], now, now)
+		if (n < maxPassClientsPerRoute) != (got == http.StatusOK) {
+			t.Fatalf("client %d of one route: %d", n, got)
+		}
+	}
+	if got := i.usePass(id, make([]byte, 32), now, now); got != http.StatusOK {
+		t.Fatalf("another route, with one route's share full: %d", got)
+	}
+	// Expiry forgets what can no longer be taken.
+	i.expire(now.Add(5 * time.Minute))
+	if len(i.passes) != 0 || len(i.passRoutes) != 0 {
+		t.Fatalf("%d pass clients kept", len(i.passes))
+	}
+}
