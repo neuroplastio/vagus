@@ -1,67 +1,137 @@
 # vagus
 
-Expose a QUIC service through a public relay while keeping application TLS at the backend. Embed the outbound connector in a Go service with [`pkg/endpoint`](docs/go-integration.md), or run the same connector as `vagus connect` beside an existing UDP listener. Browser apps can import the [TinyGo client or JavaScript module](docs/browser.md). HTTP/3, WebTransport and other QUIC v1 and v2 applications can share the relay.
+vagus puts a QUIC service behind a public relay without giving the relay
+your traffic. The service can sit behind NAT and accept no inbound
+connections. Clients reach it at a public name, and its TLS still ends at the
+service, not at the relay.
+
+- **The relay** routes by the server name in each client's first QUIC packet
+  and forwards datagrams it cannot decrypt.
+- **The connector** runs beside your service, or inside it as a Go package. It
+  dials the relay, proves which name it owns, and hands the client's datagrams
+  to your service.
+- **The browser client** opens WebTransport sessions to such a service, from
+  JavaScript, TypeScript or TinyGo.
+
+HTTP/3, WebTransport and any other QUIC v1 or v2 protocol work through it.
+
+vagus is named after the vagus nerve, which carries signals a long way
+without the brain reading them.
 
 ```mermaid
 flowchart LR
     client["QUIC client"]
-    relay["vagus relay<br/>reads Initial SNI<br/>terminates control TLS"]
-    connector["vagus connect<br/>1 local UDP socket per client"]
-    backend["Backend QUIC service<br/>terminates application TLS"]
+    relay["vagus relay<br/>reads the server name<br/>in the first packet"]
+    connector["vagus connect<br/>beside your service"]
+    backend["your QUIC service<br/>holds its TLS key"]
 
-    client -- "UDP (QUIC v1 or v2)" --> relay
-    connector -- "Outbound QUIC (vagus/1)<br/>control TLS" --> relay
-    relay -. "Untouched client UDP datagrams" .-> connector
-    connector -- "Local UDP" --> backend
+    client -- "UDP" --> relay
+    connector -- "outbound QUIC (vagus/1)" --> relay
+    relay -. "client datagrams, untouched" .-> connector
+    connector -- "local UDP" --> backend
 ```
 
-## Where TLS terminates
+## Why the relay can't read your traffic
 
-Two independent TLS 1.3 connections keep the relay out of your application's trust boundary:
+A QUIC client's first packet is protected only with keys anyone can derive
+from the packet itself. That is how the relay reads the server name in it and
+picks a connector. Everything after that is encrypted with keys only the
+client and your service hold. The relay forwards those datagrams as they came.
 
-- **Application TLS (client ↔ backend)** terminates at your backend service. The relay decrypts only the QUIC Initial packet protection—using the version-specific public salt and Destination Connection ID—to inspect the cleartext `ClientHello` SNI, then forwards the original UDP datagrams untouched.
-- **Control TLS (connector ↔ relay)** terminates at `vagus relay` on its `-control` UDP port (`ALPN: vagus/1`). `vagus connect` verifies the relay's certificate against system trust roots or `-ca`, then proves possession of its Ed25519 identity key.
+So there are two TLS connections, and they never share a key:
 
-The relay sees SNI hostnames, IP addresses and ports, packet sizes, and timing. It never holds your backend TLS private key and cannot decrypt application traffic.
+- **Client to service.** It ends at your service, with your certificate. The
+  relay never holds the key, so it can't decrypt the traffic or pass as your
+  service to a client that checks the certificate.
+- **Connector to relay.** It ends at the relay and carries the forwarded
+  datagrams. The connector checks the relay's certificate, then proves with
+  an Ed25519 key that it owns its name. The name is derived from that key,
+  so nobody else can claim it.
+
+What the relay does see: server names, IP addresses and ports, packet sizes
+and timing. It can also drop or delay traffic. The
+[threat model](docs/security.md) has the details.
+
+## Try it in five minutes
+
+You need Go 1.27. From a checkout, build the CLI and a small echo service:
+
+```sh
+go build -o vagus ./cmd/vagus
+go build -o quic-echo ./examples/quic-echo
+```
+
+Make local credentials. `bootstrap` prints the name your service gets:
+
+```sh
+state="$(mktemp -d)/vagus"
+id=$(./vagus bootstrap -dir "$state")
+```
+
+Start a relay, the echo service and a connector for it, each on loopback:
+
+```sh
+./vagus relay -public 127.0.0.1:19452 -control 127.0.0.1:19451 \
+  -domain relay.test -cert "$state/control.pem" -key "$state/control.key" &
+./quic-echo serve -listen 127.0.0.1:4443 -domain relay.test -cert-out "$state/echo.pem" &
+./vagus connect -relay localhost:19451 -ca "$state/control.pem" \
+  -identity "$state/endpoint.pem" -backend 127.0.0.1:4443 &
+```
+
+Send a message through the relay:
+
+```sh
+./quic-echo dial -via 127.0.0.1:19452 -name "$id.relay.test" -ca "$state/echo.pem" hello
+```
+
+It prints `hello`. The client checked the echo service's own certificate,
+which the relay never had. Stop everything with `kill %1 %2 %3`.
+
+Next, the [local setup guide](docs/local-setup.md) attaches your own service,
+and the [self-hosting guide](docs/self-hosting.md) runs a relay on a server.
 
 ## Packages
 
-| Path | Module / runtime | Purpose |
-| --- | --- | --- |
-| [`pkg/handoff`](docs/native-handoff.md) | `neuroplast.io/vagus/pkg/handoff` (standalone Go module) | Pass a route between native peers through a short-lived invitation (standard library only) |
-| [`pkg/endpoint`](docs/go-integration.md) | `neuroplast.io/vagus/pkg/endpoint` (standalone Go module) | Outbound connector (`Dial`, `Endpoint.ForwardUDP`, `RouteID`) for embedding in a backend service |
-| [`pkg/relay`](docs/go-integration.md#pkgrelay) | `neuroplast.io/vagus` (root Go module) | Public QUIC v1/v2 SNI relay (`Serve`) |
-| [`pkg/browser`](docs/browser.md) | `neuroplast.io/vagus/pkg/browser` (standalone Go/TinyGo Wasm module) | Browser WebTransport client (`Dial`, `Session`, `Stream`) with zero Go dependencies |
-| [`pkg/browser/web`](docs/browser.md#using-the-javascript-and-typescript-bridge-directly) | ESM JavaScript + TypeScript (`client.mjs`, `client.d.mts`) | Native `WebTransport` bridge (`dial`, `install`) for JS/TS apps and Go/TinyGo Wasm |
-| [`cmd/vagus`](docs/operations.md#cli-reference) | CLI binary (`relay`, `connect`, `keygen`, `bootstrap`, `handoff`) | Standalone relay server, connector sidecar, and credential utilities |
-
-## Try it locally
-
-The checkout pins Go 1.27.4, TinyGo 0.44.0, Node 22.23.3, and golangci-lint 2.15.0 in `mise.toml`. From the repository root:
-
-```sh
-mise install
-mise exec -- make check build
-```
-
-`make check` runs the native race tests, JavaScript bridge tests, lint for all four Go modules, and a TinyGo build of the example page. The loopback integration test forwards real QUIC traffic through a relay to a separate echo server.
-
-To attach your own service, run `./vagus bootstrap -dir ./local-state` once to create the local relay certificate and endpoint identity (printing the endpoint's route ID). The [local setup guide](docs/local-setup.md) shows how to start both processes and connect a client.
-
-For a container deployment, see the [Compose example](docker-compose.yaml) and [container setup](docs/operations.md#docker-compose).
-
-[Browser route admission](docs/admission.md) adds relay-configured origin checks, temporary hostnames, source limits and optional Turnstile verification.
+| Path | What it is |
+| --- | --- |
+| [`cmd/vagus`](docs/operations.md#cli-reference) | The CLI: `relay`, `connect`, `keygen`, `bootstrap` and `handoff` |
+| [`pkg/endpoint`](docs/go-integration.md) | The connector as a Go package: embed it in your service (module `neuroplast.io/vagus/pkg/endpoint`) |
+| [`pkg/relay`](docs/go-integration.md#pkgrelay) | The relay as a Go package (module `neuroplast.io/vagus`) |
+| [`pkg/browser`](docs/browser.md) | The browser client for TinyGo Wasm, with no Go dependencies (module `neuroplast.io/vagus/pkg/browser`) |
+| [`pkg/browser/web`](docs/browser.md#using-the-javascript-and-typescript-bridge-directly) | The browser client as an ES module with TypeScript types |
+| [`pkg/handoff`](docs/native-handoff.md) | Pass a route between two programs through a short-lived invitation, standard library only (module `neuroplast.io/vagus/pkg/handoff`) |
 
 ## Documentation
 
-- [**Local setup**](docs/local-setup.md) — Testing, `vagus bootstrap`, attaching a local QUIC or WebTransport service, and troubleshooting.
-- [**Operations**](docs/operations.md) — Production deployment, DNS and UDP ports, CLI reference, framing mode selection, supervision, and limits.
-- [**Protocol**](docs/protocol.md) — Ed25519 admission handshake, QUIC Initial SNI routing, wire framing, and protocol limitations.
-- [**Security and threat model**](docs/security.md) — Trust boundaries, cryptographic controls, threat analysis, and operator hardening checklist.
-- [**Browser integration**](docs/browser.md) — TinyGo, JavaScript and TypeScript clients, pinning and the runnable echo page.
-- [**Go integration**](docs/go-integration.md) — Embedding `pkg/relay` and `pkg/endpoint` directly in Go applications.
-- [**Native handoff**](docs/native-handoff.md) — Pass a route between two native programs through a short-lived invitation.
+- [Local setup](docs/local-setup.md): credentials, attaching your own service on one machine, and troubleshooting.
+- [Self-hosting](docs/self-hosting.md): your own relay on a public server, from DNS to systemd.
+- [Operations](docs/operations.md): the CLI reference, Docker Compose, framing modes, supervision and limits.
+- [Browser admission](docs/admission.md): let only your own web pages open routes.
+- [Browser client](docs/browser.md): JavaScript, TypeScript and TinyGo, and certificate pinning.
+- [Go integration](docs/go-integration.md): embed the relay or the connector.
+- [Native handoff](docs/native-handoff.md): hand a route from one program to another.
+- [Protocol](docs/protocol.md): admission, routing and framing on the wire.
+- [Security and threat model](docs/security.md): what each party can see and do.
+
+## Status
+
+vagus is young, and its versions are below 1.0. Until 1.0, a minor version
+may change the wire, and a relay and its connectors then move to the same
+version together.
+
+## Developing
+
+`mise.toml` pins Go, TinyGo, Node, golangci-lint and msgp. With
+[mise](https://mise.jdx.dev):
+
+```sh
+mise install
+mise exec -- make check
+```
+
+`make check` runs the race tests, the browser client's tests, lint for all
+four Go modules and a TinyGo build of the browser example.
 
 ## License
 
-Licensed under the Apache License 2.0. See [LICENSE](LICENSE).
+Apache License 2.0. See [LICENSE](LICENSE).

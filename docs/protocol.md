@@ -27,14 +27,26 @@ The connector dials the relay's control UDP address using QUIC with:
 - `DisablePathMTUDiscovery: true`
 - `KeepAlivePeriod: 10s`
 
-### Control message encoding
+### Control messages
 
-Admission messages are exchanged on the first bidirectional QUIC stream opened by the connector, under a **10-second deadline** on both sides.
+Each control message is a MessagePack map keyed by field name. Messages follow
+each other on a stream with no framing of their own: a MessagePack value
+carries its own length. A stream's position says which message comes next, so
+a message names no type. Unknown fields are skipped.
 
-Each control message is framed as a **2-byte big-endian unsigned length** followed by a **MessagePack 2-element array** `[verb, payload]` (maximum 512 bytes on read):
+| Message | Sent by | Fields |
+| --- | --- | --- |
+| hello | connector | `mode`: `"stream"` or `"datagram"`; `key`: the 32-byte Ed25519 public key (`bin`) |
+| challenge | relay | `nonce`: 32 random bytes (`bin`) |
+| proof | connector | `signature`: the 64-byte Ed25519 signature (`bin`) |
+| admitted | relay | none (an empty map) |
+| details | connector | `body`: 1 to 4,096 bytes (`bin`) |
+| stored | relay | none |
 
-- `verb`: MessagePack string (`"hello"`, `"challenge"`, `"proof"`, `"admitted"`)
-- `payload`: MessagePack `bin` byte slice (zero-length for `"admitted"`)
+Admission runs on the first bidirectional stream the connector opens, under a
+**10-second deadline** on both sides: hello, challenge, proof, admitted. A
+reader refuses a byte field longer than its limit before it allocates it, a
+map of more than 8 fields, and a string longer than 16 bytes.
 
 ### Admission handshake sequence
 
@@ -45,28 +57,42 @@ sequenceDiagram
 
     E->>R: QUIC and TLS 1.3 handshake (ALPN vagus/1)
     Note over E: Verifies relay cert (system roots or -ca)
-    E->>R: hello (framing mode and 32-byte Ed25519 public key)
+    E->>R: hello {mode, key}
     Note over R: Generates 32-byte random nonce
-    R->>E: challenge (32-byte nonce)
+    R->>E: challenge {nonce}
     Note over E,R: Both derive 32-byte TLS exporter transcript bound to nonce and mode
-    E->>R: proof (Ed25519 signature over transcript)
+    E->>R: proof {signature}
     Note over R: Verifies signature, checks route ID is unused, registers route
-    R->>E: admitted (empty payload)
+    R->>E: admitted {}
     Note over E,R: Stream deadline cleared and packet forwarding begins
 ```
 
 Details of each step:
 
-1. **`hello`:** Payload is 33 bytes: `modeByte` (`0x00` for `stream`, `0x01` for `datagram`) concatenated with the 32-byte raw Ed25519 public key.
-2. **`challenge`:** Relay generates 32 random bytes from `crypto/rand` and sends them as the challenge payload.
+1. **hello:** the framing mode and the connector's Ed25519 public key. The
+   relay refuses `datagram` unless the connection negotiated QUIC datagrams.
+2. **challenge:** 32 random bytes from `crypto/rand`.
 3. **Channel binding (`ExportKeyingMaterial`):** Both sides derive a 32-byte transcript from the active TLS 1.3 session:
    - Label: `"EXPORTER-vagus-admission-stream"` or `"EXPORTER-vagus-admission-datagram"`
-   - Context: the 32-byte random `nonce`
+   - Context: the 32-byte `nonce`
    - Length: 32 bytes
 
    Binding the signature to the TLS exporter prevents replay and cross-connection relay attacks and commits both sides to the negotiated framing mode.
-4. **`proof`:** Connector signs the 32-byte transcript with pure Ed25519 (`crypto.Hash(0)`) and sends the signature.
-5. **`admitted`:** Relay verifies the signature, derives `RouteID(pubKey)`, rejects the connection if that route ID is already registered by another active connector, registers the endpoint, and replies with `["admitted", empty bytes]`.
+4. **proof:** The connector signs the transcript with pure Ed25519 (`crypto.Hash(0)`).
+5. **admitted:** The relay verifies the signature, derives `RouteID(key)` and registers the endpoint. If another connector holds that route ID, it closes the connection with application error 2 instead; if it holds as many endpoints as it serves, with error 3. `endpoint.Dial` returns `ErrRouteHeld` and `ErrRelayFull` for them.
+
+### Endpoint details
+
+An admitted connector can publish details for browsers (see
+[browser admission](admission.md#endpoint-details)). Each publish opens a
+bidirectional stream of its own, sends details, and waits for stored. The
+relay keeps the latest details until the link ends.
+
+### Round-trip probe
+
+`endpoint.Probe` times one exchange without claiming a route: it sends a hello
+for a throwaway key on a fresh connection, waits for the challenge and closes
+the connection.
 
 When the held control connection closes, the relay deletes the endpoint registration and tears down all active routes pointing to it.
 
@@ -112,7 +138,7 @@ Each route is kept alive for `2 minutes` (`RouteLifetime`) after the last packet
 
 Every forwarded inner UDP datagram is prefixed with its **4-byte big-endian `routeID`**.
 
-### `stream` mode (default, `modeByte = 0x00`)
+### `stream` mode (default)
 
 Forwarded packets reuse the same bidirectional QUIC stream opened during admission:
 
@@ -126,7 +152,7 @@ Forwarded packets reuse the same bidirectional QUIC stream opened during admissi
 - Writes use a 5-second deadline; a write failure closes the held connection with application error code `1` (`"packet stream write failed"`).
 - Because QUIC streams segment records across outer packets automatically, `stream` mode accommodates inner payloads up to the record limit.
 
-### `datagram` mode (`-mode datagram`, `modeByte = 0x01`)
+### `datagram` mode (`-mode datagram`)
 
 Forwarded packets travel in QUIC `DATAGRAM` frames (RFC 9221):
 

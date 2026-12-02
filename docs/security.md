@@ -130,7 +130,7 @@ Built-in bounds in `pkg/relay` and `pkg/endpoint/protocol` limit per-packet work
 | Per-flight CRYPTO buffer | `8` packets, `16 KiB` data; only `PADDING`, `PING`, `CRYPTO` frames; conflicting overlaps rejected | Prevents unbounded buffering and CRYPTO overlap desynchronization |
 | Active routes (`MaxRoutes`) | `1,024` routes, `2m` idle expiry (`RouteLifetime`) | Caps route tables and per-client UDP sockets on `connect` |
 | Relay per-endpoint outbound queue | `128` packets, drop-on-full | Prevents one stalled connector from blocking the public socket for other endpoints |
-| Control admission messages | `512`-byte record limit, `10s` handshake deadline, `1` bidi stream (`-1` uni) | Bounds pre-admission memory, stream count, and connection dwell time |
+| Control messages | Per-field byte limits checked before allocation (at most 4 KiB), `10s` handshake deadline, `2` concurrent bidirectional streams, no unidirectional streams | Bounds pre-admission memory, stream count, and connection dwell time |
 
 **Residual risk:** Because the `128`-entry pending table and `1,024`-entry active route table are shared across all endpoints on a relay, a distributed or source-spoofed QUIC Initial flood against `-public` can exhaust slots and degrade availability for legitimate clients. Operators exposing a public relay should apply standard UDP rate limiting / DDoS mitigation at the network edge.
 

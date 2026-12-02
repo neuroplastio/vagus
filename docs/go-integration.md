@@ -2,16 +2,14 @@
 
 Applications can expose an existing QUIC listener by importing `neuroplast.io/vagus/pkg/endpoint`. Supply a persistent Ed25519 `crypto.Signer`, the TLS trust configuration for your relay, and the UDP address of your listener. Call `endpoint.Dial`, then `ForwardUDP`. Your application owns the backend listener, its certificate and its shutdown context.
 
-## Use the standalone Go module
+## Add the module
 
-The connector has its own `pkg/endpoint/go.mod` and requires Go 1.27.4 or newer. During local review, run these commands inside your consuming Go module, replacing the path with your checkout:
+The connector is a Go module of its own, so a service that embeds it doesn't
+pull in the relay or the CLI:
 
 ```sh
-go mod edit -require=neuroplast.io/vagus/pkg/endpoint@v0.0.0
-go mod edit -replace=neuroplast.io/vagus/pkg/endpoint=/absolute/path/to/vagus/pkg/endpoint
+go get neuroplast.io/vagus/pkg/endpoint@latest
 ```
-
-Add the import to your code, then run `go mod tidy`. This works with a standalone copy of `pkg/endpoint`. Neither the relay executable nor external certificate tools are needed by the consumer.
 
 ```mermaid
 flowchart LR
@@ -23,15 +21,13 @@ flowchart LR
     browser -. "syscall/js" .-> bridge["pkg/browser/web/client.mjs"]
 ```
 
-`pkg/relay` belongs to the root module. To embed the relay from a local checkout, also require `neuroplast.io/vagus@v0.0.0` and replace it with the repository root. Keep the connector replacement above in your consuming module, because Go applies replacements from the main module.
+`pkg/relay` belongs to the root module, `neuroplast.io/vagus`.
 
 For browser-side Go/TinyGo Wasm clients (`neuroplast.io/vagus/pkg/browser`), see [Browser integration](browser.md).
 
-For a relay built with local module replacements, also replace
-`neuroplast.io/vagus/pkg/handoff` with the checkout’s `pkg/handoff`.
 `relay.ServeHTTPS` accepts a TCP listener and `relay.HTTPSOptions`.
 Set `Admission` to a browser policy, `NativeHandoff` to enable native
-offers, or both. See the [native client API](native-handoff.md#embed-in-a-native-client).
+offers, or both. See the [native client API](native-handoff.md#embed-it).
 
 ## API reference
 

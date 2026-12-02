@@ -4,7 +4,7 @@ This guide walks through verifying a checkout, generating local credentials with
 
 ## Prerequisites
 
-- **Go 1.27.4** or newer (`go.mod` targets `go 1.27.4`)
+- **Go 1.27.4** or newer for the CLI and relay (the connector and browser modules need Go 1.26)
 - **TinyGo 0.44.0** and **Node 22.23.3** (for building the Wasm browser example and running the JS bridge tests; all four tools are pinned in `mise.toml`)
 
 ## 1. Run the integration test and build

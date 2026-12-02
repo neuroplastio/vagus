@@ -57,8 +57,6 @@ jobs:
             --commit "$GITHUB_SHA" --version "${GITHUB_SHA:0:12}" --time "$(git show -s --format=%cI HEAD)" \
             vagus/linux/amd64=vagus_linux_amd64.tar.gz
       - name: Verify published binary
-        env:
-          ENGRAM_TOKEN: ${{ secrets.ENGRAM_TOKEN }}
         run: |
           export ENGRAM_PROJECT=vagus ENGRAM_CHANNEL=dev ENGRAM_COMMIT="$GITHUB_SHA"
           sh "$RUNNER_TEMP/engram-install.sh" vagus "$RUNNER_TEMP/download"

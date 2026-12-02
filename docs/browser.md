@@ -37,10 +37,10 @@ flowchart LR
 
 | Path | Role |
 | --- | --- |
-| `pkg/browser/go.mod` | Standalone Go module (`neuroplast.io/vagus/pkg/browser`, Go 1.27.4, stdlib only) |
+| `pkg/browser/go.mod` | Standalone Go module (`neuroplast.io/vagus/pkg/browser`, Go 1.26 or newer, standard library only) |
 | `pkg/browser/client_js.go` | `Dial`, `Session` (`OpenStream`, `Close`), promise observation, `AbortController` wiring |
 | `pkg/browser/stream_js.go` | `Stream` (`Read`, `Write`, `CloseWrite`, `Close`) implementing `io.ReadWriteCloser` |
-| `pkg/browser/web/client.mjs` | ESM bridge exporting `dial` and `install` (`globalThis.vagusDial`) |
+| `pkg/browser/web/client.mjs` | ESM bridge exporting `dial`, `details` and `install` (`globalThis.vagusDial`, `globalThis.vagusDetails`) |
 | `pkg/browser/web/client.d.mts` | TypeScript declarations for `client.mjs` |
 | `pkg/browser/web/client.test.mjs` | Node built-in test suite (`node --test`) for the JS bridge |
 | `pkg/browser/example/main.go` | Runnable TinyGo/Go Wasm echo client opening two streams on one session |
@@ -140,11 +140,8 @@ The example Wasm app opens one WebTransport session, sends `"first stream"` and 
 
 ### 1. Add the standalone module
 
-For a local checkout during development, add the module requirement and replacement in your consuming Go module, add `import "neuroplast.io/vagus/pkg/browser"`, and run `go mod tidy`:
-
 ```sh
-go mod edit -require=neuroplast.io/vagus/pkg/browser@v0.0.0
-go mod edit -replace=neuroplast.io/vagus/pkg/browser=/absolute/path/to/vagus/pkg/browser
+go get neuroplast.io/vagus/pkg/browser@latest
 ```
 
 `pkg/browser` has no third-party Go dependencies and builds with `//go:build js && wasm`.
