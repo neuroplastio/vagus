@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/tls"
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
@@ -18,6 +19,10 @@ import (
 
 	"neuroplast.io/vagus/pkg/pin"
 )
+
+// StatementHeader carries the route's statement, in standard base64, beside
+// a ticket the relay issues, when the route has published one.
+const StatementHeader = "Vagus-Statement"
 
 // AdmissionContentType is the media type of a request for a ticket with a route's
 // pass: its body is pin.SignAdmission's, and the relay asks no challenge.
@@ -441,6 +446,14 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	r.mu.Unlock()
 	w.Header().Set("Content-Type", "text/plain")
+	if status == http.StatusCreated {
+		// The route's statement comes with its ticket, so a page needn't
+		// fetch it first.
+		if st := target.statement.Load(); st != nil {
+			w.Header().Set(StatementHeader, base64.StdEncoding.EncodeToString(*st))
+			w.Header().Set("Access-Control-Expose-Headers", StatementHeader)
+		}
+	}
 	w.WriteHeader(status)
 	if status == http.StatusCreated {
 		_, _ = w.Write(labelBuf[:])

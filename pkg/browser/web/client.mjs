@@ -136,18 +136,29 @@ async function untilAborted(promise, signal) {
   }
 }
 
-async function admit(api, id, headers, body, signal) {
+async function post(api, id, headers, body, signal) {
   return fetch(new URL("/v1/routes/" + id, api), {
     method: "POST", mode: "cors", credentials: "omit", cache: "no-store",
     redirect: "error", referrerPolicy: "no-referrer", headers, body, signal,
   });
 }
 
-async function ticketLabel(response) {
+// admitted reads a ticket, and the route's statement the relay sends beside
+// it (null from a relay that sends none, or an oversize one).
+async function admitted(response) {
   if (response.status !== 201) throw new Error("route admission failed (HTTP " + response.status + ")");
   const label = await response.text();
   if (!TICKET.test(label)) throw new Error("invalid admission response");
-  return label;
+  const encoded = response.headers.get("Vagus-Statement");
+  let statement = null;
+  if (encoded && encoded.length <= Math.ceil(MAX_STATEMENT / 3) * 4) {
+    try {
+      statement = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+    } catch {
+      statement = null;
+    }
+  }
+  return { ticket: label, statement };
 }
 
 // ticket asks the relay at relayURL (run with -allow-origins) to admit this
@@ -161,7 +172,13 @@ async function ticketLabel(response) {
 // pass (expired, not the route's, or past its allowance), ticket asks again as
 // without one: getChallenge supplies the relay's challenge when it requires
 // one.
-export async function ticket(relayURL, url, { pass, signAdmission, getChallenge, signal } = {}) {
+export async function ticket(relayURL, url, options = {}) {
+  return (await admit(relayURL, url, options)).ticket;
+}
+
+// admit is ticket, returning the route's statement too when the relay sends
+// it: { ticket, statement }.
+async function admit(relayURL, url, { pass, signAdmission, getChallenge, signal } = {}) {
   const api = relayOrigin(relayURL);
   const { target, id } = routeOf(url);
   let refused = "";
@@ -174,7 +191,7 @@ export async function ticket(relayURL, url, { pass, signAdmission, getChallenge,
       if (!(signature instanceof Uint8Array) || signature.length !== 64) {
         throw new TypeError("signAdmission must resolve to a 64-byte Ed25519 signature");
       }
-      return admit(api, id, { "Content-Type": ADMISSION_TYPE }, encodeAdmission(pass, at, signature), signal);
+      return post(api, id, { "Content-Type": ADMISSION_TYPE }, encodeAdmission(pass, at, signature), signal);
     };
     let response = await withPass(Date.now());
     // A clock more than a minute off the relay's: sign once more on its time.
@@ -182,7 +199,7 @@ export async function ticket(relayURL, url, { pass, signAdmission, getChallenge,
     if (response.status === 401 && Math.abs(relayNow - Date.now()) > 60_000) {
       response = await withPass(relayNow);
     }
-    if (response.status !== 401 && response.status !== 429) return ticketLabel(response);
+    if (response.status !== 401 && response.status !== 429) return admitted(response);
     refused = "the relay refused the pass (HTTP " + response.status + "); ";
   }
   const headers = {};
@@ -194,7 +211,7 @@ export async function ticket(relayURL, url, { pass, signAdmission, getChallenge,
     headers["Vagus-Challenge"] = token;
   }
   try {
-    return await ticketLabel(await admit(api, id, headers, undefined, signal));
+    return await admitted(await post(api, id, headers, undefined, signal));
   } catch (e) {
     if (refused && e instanceof Error && !(e instanceof TypeError)) e.message = refused + e.message;
     throw e;
@@ -232,6 +249,10 @@ export async function dial(url, {
     throw new TypeError("ticket must be a label from ticket(), without admission");
   }
 
+  // A ticket comes with the route's statement, so admission goes first.
+  const granted = admission
+    ? await admit(api.href, target.href, { pass, signAdmission, getChallenge, signal })
+    : undefined;
   let hashes = certificateHashes;
   if (hashes !== undefined) {
     if (!Array.isArray(hashes) || hashes.length === 0 ||
@@ -239,7 +260,7 @@ export async function dial(url, {
       throw new TypeError("certificateHashes must hold one or more 32-byte SHA-256 digests");
     }
   } else if (statement !== undefined || api) {
-    let bytes = statement;
+    let bytes = statement ?? granted?.statement ?? undefined;
     if (bytes === undefined) {
       bytes = await fetchStatement(api.href, id, { signal });
       if (bytes === null) throw new VagusError("no-statement", "the relay holds no statement for this route");
@@ -259,7 +280,7 @@ export async function dial(url, {
     options.allowPooling = false;
   }
   const dialURL = label !== undefined ? withTicket(target, label)
-    : admission ? withTicket(target, await ticket(api.href, target.href, { pass, signAdmission, getChallenge, signal })) : target.href;
+    : granted ? withTicket(target, granted.ticket) : target.href;
   signal?.throwIfAborted();
   const session = new WebTransport(dialURL, options);
   // A handshake failure rejects both ready and closed. Callers await ready here.
@@ -501,5 +522,5 @@ export function install(options = {}) {
   globalThis.vagusDial = (url, opts) => dial(url, { ...options, ...opts });
   globalThis.vagusFetchStatement = (relayURL, id, opts) => fetchStatement(relayURL, id, opts);
   globalThis.vagusTicket = (relayURL, url, opts) =>
-    ticket(relayURL, url, { getChallenge: options.getChallenge, ...opts });
+    admit(relayURL, url, { getChallenge: options.getChallenge, ...opts });
 }

@@ -136,7 +136,7 @@ export function install(options?: Omit<DialOptions, "signal" | "ticket" | "state
 ```
 
 - **`dial(url, options)`:** Connects to `https://<route-id>.<domain>/...`. Pinned sessions disable connection pooling (`allowPooling: false`). `signal` bounds the statement fetch, admission request, challenge callback, and handshake. Aborting after the session connects closes it.
-- **`admission`:** For relays configured with `-allow-origins`, requests a single-use ticket from `relayURL` and dials `<ticket>.<route-id>.<domain>`. See [Browser admission](admission.md).
+- **`admission`:** For relays configured with `-allow-origins`, requests a single-use ticket from `relayURL` and dials `<ticket>.<route-id>.<domain>`. The relay sends the route's statement with the ticket, so the dial needs no separate statement fetch. See [Browser admission](admission.md).
 - **`pass`, `signAdmission`:** With `admission`, a route's pass skips the challenge; a refused pass falls back to `getChallenge`. See [Passes for known clients](admission.md#passes-for-known-clients).
 - **`ticket(relayURL, url)`:** Requests one admission ticket for the route `url` names and returns its label, as `dial` does with `admission`. Pass it to `dial` as `ticket`, without `admission`, to run the challenge before dialing. A ticket is used once, within 30 seconds, from the same address.
 - **WebTransport only:** `dial` has no fallback; it returns a `WebTransport`. The fallback lives in `pkg/browser`.

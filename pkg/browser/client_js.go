@@ -151,6 +151,17 @@ func Dial(ctx context.Context, url string, opts Options) (*Session, error) {
 	if js.Global().Get("vagusDial").Type() != js.TypeFunction {
 		return nil, errNotInstalled
 	}
+	// A ticket comes with the route's statement, so admission goes first. A
+	// challenge the page answers takes as long as the person does: the
+	// fallback's timer starts once WebTransport's ticket is in hand.
+	var ticket string
+	var admitted []byte
+	if opts.Admission {
+		var err error
+		if ticket, admitted, err = fetchTicket(ctx, opts, url); err != nil {
+			return nil, err
+		}
+	}
 	var noiseKey *ecdh.PublicKey
 	var route string
 	hashes := opts.CertificateHashes
@@ -161,6 +172,9 @@ func Dial(ctx context.Context, url string, opts Options) (*Session, error) {
 			return nil, err
 		}
 		statement := opts.Statement
+		if statement == nil {
+			statement = admitted
+		}
 		if statement == nil {
 			if statement, err = FetchStatement(ctx, opts.RelayURL, route); err != nil {
 				return nil, err
@@ -181,15 +195,6 @@ func Dial(ctx context.Context, url string, opts Options) (*Session, error) {
 	}
 	if len(hashes) == 0 && !opts.TrustRelayOperator {
 		return nil, ErrNoStatement
-	}
-	// A challenge the page answers takes as long as the person does: the
-	// fallback's timer starts once WebTransport's ticket is in hand.
-	var ticket string
-	if opts.Admission {
-		var err error
-		if ticket, err = fetchTicket(ctx, opts, url); err != nil {
-			return nil, err
-		}
 	}
 	if opts.WebTransportOnly || opts.RelayURL == "" || noiseKey == nil {
 		return dialWebTransport(ctx, url, opts, hashes, ticket)
@@ -291,7 +296,7 @@ func dialWebSocket(ctx context.Context, rawURL string, opts Options, route strin
 	}
 	label := route
 	if opts.Admission {
-		if label, err = fetchTicket(ctx, opts, rawURL); err != nil {
+		if label, _, err = fetchTicket(ctx, opts, rawURL); err != nil {
 			return nil, err
 		}
 	}
@@ -308,18 +313,19 @@ func dialWebSocket(ctx context.Context, rawURL string, opts Options, route strin
 }
 
 // fetchTicket asks the relay for an admission ticket to url's route through
-// client.mjs, with opts's pass if it has one.
-func fetchTicket(ctx context.Context, opts Options, url string) (string, error) {
+// client.mjs, with opts's pass if it has one, and returns it with the route's
+// statement if the relay sent it.
+func fetchTicket(ctx context.Context, opts Options, url string) (string, []byte, error) {
 	fetch := js.Global().Get("vagusTicket")
 	if fetch.Type() != js.TypeFunction {
-		return "", errNotInstalled
+		return "", nil, errNotInstalled
 	}
 	controller := js.Global().Get("AbortController").New()
 	o := js.Global().Get("Object").New()
 	o.Set("signal", controller.Get("signal"))
 	if opts.Pass != nil {
 		if opts.SignAdmission == nil {
-			return "", errors.New("browser: a Pass needs SignAdmission")
+			return "", nil, errors.New("browser: a Pass needs SignAdmission")
 		}
 		sign := asyncFunc(func(arg js.Value) (js.Value, error) {
 			msg := make([]byte, arg.Length())
@@ -337,12 +343,17 @@ func fetchTicket(ctx context.Context, opts Options, url string) (string, error) 
 	select {
 	case r := <-observe(fetch.Invoke(opts.RelayURL, url, o)):
 		if r.err != nil {
-			return "", r.err
+			return "", nil, r.err
 		}
-		return r.value.String(), nil
+		var statement []byte
+		if st := r.value.Get("statement"); st.Type() == js.TypeObject {
+			statement = make([]byte, st.Length())
+			js.CopyBytesToGo(statement, st)
+		}
+		return r.value.Get("ticket").String(), statement, nil
 	case <-ctx.Done():
 		controller.Call("abort")
-		return "", ctx.Err()
+		return "", nil, ctx.Err()
 	}
 }
 

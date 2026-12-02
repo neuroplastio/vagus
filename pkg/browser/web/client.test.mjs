@@ -284,3 +284,32 @@ test("a ticket from ticket() dials without asking again", async t => {
     await assert.rejects(dial(url, { ...bad, certificateHashes: [new Uint8Array(32)] }), TypeError);
   }
 });
+
+test("admission takes the statement the relay sends with the ticket, else fetches it", async t => {
+  const url = "https://" + good.route + ".relay.example/echo";
+  const label = "9".repeat(32);
+  const b64 = btoa(String.fromCharCode(...hex(good.statement)));
+  const fetched = [];
+  const mock = t.mock.method(globalThis, "fetch", async request => {
+    fetched.push(new URL(request.href).pathname.split("/")[2]);
+    if (request.href.includes("/v1/routes/")) {
+      return new Response(label, { status: 201, headers: { "Vagus-Statement": b64 } });
+    }
+    return new Response(hex(good.statement), { status: 200 });
+  });
+  transport(t, Recording);
+  const options = { relayURL: "https://relay.example", admission: true, now: new Date(good.now) };
+  const session = await dial(url, options);
+  assert.deepEqual(fetched, ["routes"]);
+  assert.deepEqual(session.options.serverCertificateHashes.map(h => toHex(h.value)), good.hashes);
+  // A relay that sends no statement: the page fetches it.
+  mock.mock.mockImplementation(async request => {
+    fetched.push(new URL(request.href).pathname.split("/")[2]);
+    return request.href.includes("/v1/routes/")
+      ? new Response(label, { status: 201 })
+      : new Response(hex(good.statement), { status: 200 });
+  });
+  fetched.length = 0;
+  await dial(url, options);
+  assert.deepEqual(fetched, ["routes", "statements"]);
+});

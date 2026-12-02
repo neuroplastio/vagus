@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"net"
 	"net/http"
@@ -55,9 +56,15 @@ func TestIssuer(t *testing.T) {
 	if res := request("POST", origin, "cors", "bad"); res.Code != 403 || checked != 1 {
 		t.Fatal("invalid challenge")
 	}
+	statement := []byte("a statement, as the endpoint published it")
+	target.statement.Store(&statement)
 	res := request("POST", origin, "cors", "challenge")
 	if res.Code != http.StatusCreated || res.Header().Get("Access-Control-Allow-Origin") != origin || res.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal(res)
+	}
+	// The route's statement comes with the ticket, readable by the page.
+	if got, err := base64.StdEncoding.DecodeString(res.Header().Get(StatementHeader)); err != nil || string(got) != string(statement) || res.Header().Get("Access-Control-Expose-Headers") != StatementHeader {
+		t.Fatalf("the statement with the ticket: %q %v", got, err)
 	}
 	label := res.Body.String()
 	now := time.Now()
