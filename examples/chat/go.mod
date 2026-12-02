@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/quic-go/quic-go v0.59.0
 	github.com/quic-go/webtransport-go v0.10.0
-	neuroplast.io/vagus/pkg/connector v0.0.0-20261202092555-0d0be2a1c384
+	neuroplast.io/vagus/pkg/connector v0.0.0-20261202105944-79b03e973ee8
 	neuroplast.io/vagus/pkg/pin v0.0.0-20261202092555-0d0be2a1c384
 )
 
