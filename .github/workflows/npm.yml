@@ -1,0 +1,59 @@
+# Publishes the browser client, pkg/browser/web, to npm as @neuroplastio/vagus
+# by trusted publishing (OIDC): no npm token anywhere. The package's trusted
+# publisher on npmjs.com names this repository and this file. npm takes
+# GitHub's hosted runners and public repositories only. A publish is the
+# maintainer's go-ahead (gov P-5).
+#
+# The first version is published by hand, since npm sets a trusted publisher
+# only on a package that exists.
+#
+# Bump "version" in pkg/browser/web/package.json on main, then:
+#   gh workflow run npm.yml -R neuroplastio/vagus
+name: npm
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write # the OIDC token npm exchanges for this one publish
+
+concurrency:
+  group: npm
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: pkg/browser/web
+    steps:
+      - uses: actions/checkout@v7
+      # Node as mise.toml pins it.
+      - uses: jdx/mise-action@v4
+      # A release, X.Y.Z, goes to latest; a prerelease, X.Y.Z-next.N, under
+      # next, and latest stays the last release.
+      - name: version
+        id: version
+        run: |
+          v=$(node -p 'require("./package.json").version')
+          n='(0|[1-9][0-9]*)'
+          if [[ $v =~ ^$n\.$n\.$n$ ]]; then
+            tag=latest
+          elif [[ $v =~ ^$n\.$n\.$n-next\.$n$ ]]; then
+            tag=next
+          else
+            echo "::error::$v: a version is X.Y.Z or X.Y.Z-next.N"; exit 1
+          fi
+          if [ -n "$(npm view "@neuroplastio/vagus@$v" version 2>/dev/null)" ]; then
+            echo "::error::$v is on npm already: bump the version"; exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "publishing $v under $tag"
+      # The tests read the statement vectors pkg/pin's Go tests share.
+      - name: test
+        run: node --test client.test.mjs
+      - name: publish
+        run: npm publish --provenance --tag ${{ steps.version.outputs.tag }}

@@ -10,7 +10,7 @@ description: Connect browsers over WebTransport using JavaScript, TypeScript, or
 The browser client opens WebTransport sessions to a service behind a vagus relay and pins the service's leaf certificate to its route ID so the relay cannot impersonate the service. It ships in two layers:
 
 - **`pkg/browser/web/client.mjs`** (with `client.d.mts` for TypeScript): a zero-dependency ES module wrapping `WebTransport`. Use it directly from JavaScript or TypeScript, or load it as the bridge for a Wasm module.
-- **`pkg/browser`** (module `neuroplast.io/vagus/pkg/browser`, build tag `//go:build js && wasm`): provides `Dial`, `Session`, and `Stream` (`io.ReadWriteCloser` with `CloseWrite`) for TinyGo or Go Wasm. It depends only on `pkg/pin` and `msgp`.
+- **`pkg/browser`** (module `neuroplast.io/vagus/pkg/browser`, build tag `//go:build js && wasm`): provides `Dial`, `Session`, and `Stream` (`io.ReadWriteCloser` with `CloseWrite`) for TinyGo or Go Wasm. When WebTransport can't connect, it falls back to a WebSocket through the relay, end to end encrypted to the service ([below](#websocket-fallback)). It depends on `pkg/pin`, `pkg/session` and `msgp`.
 
 ```mermaid
 flowchart LR
@@ -116,6 +116,7 @@ export type DialOptions = {
   relayURL?: string;             // the relay's HTTPS origin
   admission?: boolean;           // ask relayURL for a ticket first
   getChallenge?: (route: string, signal?: AbortSignal) => Promise<string>;
+  ticket?: string;               // a ticket from ticket(), instead of admission
   statement?: Uint8Array;        // the route's statement, checked here
   certificateHashes?: Uint8Array[]; // digests the page already trusts
   trustRelayOperator?: boolean;  // browser PKI when there is no pin
@@ -123,15 +124,19 @@ export type DialOptions = {
   now?: Date;
 };
 export function dial(url: string, options?: DialOptions): Promise<WebTransport>;
+export type TicketOptions = Pick<DialOptions, "getChallenge" | "signal">;
+export function ticket(relayURL: string, id: string, options?: TicketOptions): Promise<string>;
 export function fetchStatement(relayURL: string, id: string, options?: { signal?: AbortSignal }): Promise<Uint8Array | null>;
 export function statement(relayURL: string, id: string, options?: { signal?: AbortSignal; now?: Date }): Promise<Statement>;
 export function verifyStatement(bytes: Uint8Array, id: string, now?: Date): Promise<Statement>;
 export function routeID(key: Uint8Array): Promise<string>;
-export function install(options?: Omit<DialOptions, "signal" | "statement" | "certificateHashes" | "now">): void;
+export function install(options?: Omit<DialOptions, "signal" | "ticket" | "statement" | "certificateHashes" | "now">): void;
 ```
 
 - **`dial(url, options)`:** Connects to `https://<route-id>.<domain>/...`. Pinned sessions disable connection pooling (`allowPooling: false`). `signal` bounds the statement fetch, admission request, challenge callback, and handshake. Aborting after the session connects closes it.
 - **`admission`:** For relays configured with `-allow-origins`, requests a single-use ticket from `relayURL` and dials `<ticket>.<route-id>.<domain>`. See [Browser admission](admission.md).
+- **`ticket(relayURL, id)`:** Requests one admission ticket for route `id` and returns its label, as `dial` does with `admission`. Pass it to `dial` as `ticket`, without `admission`, to run the challenge before dialing. A ticket is used once, within 30 seconds, from the same address.
+- **WebTransport only:** `dial` has no fallback; it returns a `WebTransport`. The fallback lives in `pkg/browser`.
 - **`fetchStatement` / `statement` / `verifyStatement`:** `fetchStatement` returns raw statement bytes or `null`. `statement` fetches and verifies them. `verifyStatement` verifies bytes you already hold.
 
 ## TinyGo and Go Wasm
@@ -148,7 +153,7 @@ Load `client.mjs` and call `install()` before running the Wasm module:
 <script src="./wasm_exec.js"></script>
 <script type="module">
   import { install } from "./client.mjs";
-  install(); // defines vagusDial and vagusFetchStatement
+  install(); // defines vagusDial, vagusFetchStatement and vagusTicket
   const go = new Go();
   const { instance } = await WebAssembly.instantiateStreaming(fetch("./app.wasm"), go.importObject);
   await go.run(instance);
@@ -178,12 +183,21 @@ type Options struct {
 	CertificateHashes  [][32]byte // digests the page already trusts
 	TrustRelayOperator bool       // browser PKI when there is no pin
 	Now                time.Time  // zero means now
+	WebTransportOnly   bool       // no WebSocket fallback
 }
 var ErrNoStatement, ErrNoWebTransport, ErrNoHashPinning error
+
+type Transport string
+
+const (
+	TransportWebTransport Transport = "webtransport"
+	TransportWebSocket    Transport = "websocket"
+)
 
 func Dial(ctx context.Context, url string, opts Options) (*Session, error)
 func FetchStatement(ctx context.Context, relayURL, routeID string) ([]byte, error)
 
+func (s *Session) Transport() Transport
 func (s *Session) OpenStream() (*Stream, error)
 func (s *Session) Done() <-chan struct{}
 func (s *Session) Close() error
@@ -205,6 +219,15 @@ Build with TinyGo using TinyGo's matching `wasm_exec.js`:
 cp "$(tinygo env TINYGOROOT)/targets/wasm_exec.js" dist/
 GOTOOLCHAIN=local tinygo build -target=wasm -no-debug -o dist/app.wasm ./cmd/web
 ```
+
+### WebSocket fallback
+
+Some networks block UDP, and with it QUIC and WebTransport. `Dial` then reaches the service through a WebSocket to the relay's HTTPS listener, at `wss://<relay>/v1/sessions/<route ID>` (or `/<ticket>` with admission), and runs Noise NK inside it to a key the route's statement lists. The relay carries the bytes unread; it learns the page's `Origin` header, which it reports to the service, and sees sizes and timing, as for WebTransport. The session's path is inside Noise.
+
+- **When:** `Dial` starts WebTransport, and starts the WebSocket too once WebTransport fails or has had 1.5 seconds without connecting. With `Admission`, the 1.5 seconds start once WebTransport's ticket is in hand, and the WebSocket asks for a ticket of its own: a relay that requires a challenge asks the page for a second one only when the fallback starts. The first to connect wins and the other is closed. `Session.Transport()` says which won. `Options.WebTransportOnly` turns the fallback off.
+- **What it needs:** `RelayURL`, and a statement that lists Noise keys: the service runs the connector library with `connector.WithSessions()` and `SetNoiseKeys` ([Go integration](go-integration.md)). Pins from `CertificateHashes` alone, or `TrustRelayOperator`, don't name a key, so they never fall back. The `vagus connect` command forwards QUIC only and doesn't accept sessions.
+- **Streams:** The same `Stream` API, with flow control of 256 KiB per stream and 1 MiB per session.
+- **Content Security Policy:** A page with `connect-src` must allow `wss://<relay>` as well as `https://<relay>`.
 
 Standard Go (`GOOS=js GOARCH=wasm`) works with `$(go env GOROOT)/lib/wasm/wasm_exec.js`. Do not mix `wasm_exec.js` between Go and TinyGo toolchains. In-Wasm statement verification adds about 290 KB uncompressed (110 KB gzipped) to a TinyGo binary across `msgp`, `crypto/ed25519`, and the standard library's SHA-2 FIPS 140 module. To avoid that size cost, verify statements in `client.mjs` and pass `CertificateHashes` into Wasm.
 
@@ -237,7 +260,7 @@ chromium --user-data-dir="$(mktemp -d)" \
   --host-resolver-rules="MAP *.relay.test 127.0.0.1" http://localhost:8000
 ```
 
-Enter `https://<id>.relay.test:19452/echo` and relay URL `https://localhost:19453`, then click **Test echo**. The page opens one WebTransport session, echoes two streams, and displays `Echo verified on both streams.`
+Enter `https://<id>.relay.test:19452/echo` and relay URL `https://localhost:19453`, then click **Test echo**. The page opens one WebTransport session, echoes two streams, and displays `Echo verified on both streams, over webtransport.` The `vagus connect` command doesn't accept sessions, so this test doesn't exercise the WebSocket fallback.
 
 ## Troubleshooting
 

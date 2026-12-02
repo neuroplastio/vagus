@@ -13,7 +13,7 @@ Components:
 
 - **Relay (`vagus relay`, `pkg/relay`):** Routes QUIC v1 and v2 datagrams by server name without decrypting them, serves certificate-pinning statements, carries browsers' WebSocket sessions to connectors that accept them, and optionally serves browser admission and native handoff over HTTPS.
 - **Connector (`vagus connect`, `pkg/connector`):** Runs beside your service or embeds inside a Go process. It dials the relay over an outbound control link, proves ownership of its route ID, and forwards client datagrams to a fixed local UDP backend address.
-- **Browser client (`pkg/browser`, `pkg/browser/web`):** Opens WebTransport sessions from JavaScript, TypeScript, or TinyGo Wasm and pins the service's certificate against the route ID.
+- **Browser client (`pkg/browser`, `pkg/browser/web`):** Opens WebTransport sessions from JavaScript, TypeScript, or TinyGo Wasm and pins the service's certificate against the route ID. From Wasm, a page whose network blocks UDP falls back to a WebSocket through the relay, end to end encrypted to the service.
 - **Native handoff (`vagus handoff`, `pkg/handoff`):** Seals a peer's tailnet route or connection credential into a 5-minute invitation URL over HTTPS.
 
 HTTP/3, WebTransport, and any other QUIC v1 or v2 protocol work over the relay.

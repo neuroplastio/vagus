@@ -1,6 +1,7 @@
 //go:build js && wasm
 
-// This page expects a WebTransport backend that echoes a stream through FIN.
+// This page expects a backend that echoes a stream through FIN: over
+// WebTransport, or a connector's sessions through the relay's WebSocket.
 package main
 
 import (
@@ -27,10 +28,10 @@ func main() {
 		output.Set("textContent", "Connecting…")
 		// Browser promise callbacks need the JavaScript event loop to run.
 		go func() {
-			if err := echo(url, hash, relay); err != nil {
+			if transport, err := echo(url, hash, relay); err != nil {
 				output.Set("textContent", err.Error())
 			} else {
-				output.Set("textContent", "Echo verified on both streams.")
+				output.Set("textContent", "Echo verified on both streams, over "+transport+".")
 			}
 		}()
 		return nil
@@ -39,12 +40,12 @@ func main() {
 	select {}
 }
 
-func echo(url, hash, relay string) error {
+func echo(url, hash, relay string) (string, error) {
 	opts := browser.Options{RelayURL: relay}
 	if hash != "" {
 		b, err := hex.DecodeString(hash)
 		if err != nil || len(b) != 32 {
-			return errors.New("enter the 64 hex digits of the backend certificate SHA-256")
+			return "", errors.New("enter the 64 hex digits of the backend certificate SHA-256")
 		}
 		opts.CertificateHashes = [][32]byte{[32]byte(b)}
 	}
@@ -52,7 +53,7 @@ func echo(url, hash, relay string) error {
 	defer cancel()
 	session, err := browser.Dial(ctx, url, opts)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer func() { _ = session.Close() }()
 	timer := time.AfterFunc(10*time.Second, func() { _ = session.Close() })
@@ -60,13 +61,13 @@ func echo(url, hash, relay string) error {
 	for _, message := range []string{"first stream", "second stream"} {
 		stream, err := session.OpenStream()
 		if err != nil {
-			return err
+			return "", err
 		}
 		if _, err := stream.Write([]byte(message)); err != nil {
-			return err
+			return "", err
 		}
 		if err := stream.CloseWrite(); err != nil {
-			return err
+			return "", err
 		}
 		// Read in small pieces to demonstrate byte-stream semantics.
 		var reply bytes.Buffer
@@ -78,15 +79,15 @@ func echo(url, hash, relay string) error {
 				break
 			}
 			if err != nil {
-				return err
+				return "", err
 			}
 		}
 		if err := stream.Close(); err != nil {
-			return err
+			return "", err
 		}
 		if reply.String() != message {
-			return errors.New("backend returned a different payload")
+			return "", errors.New("backend returned a different payload")
 		}
 	}
-	return nil
+	return string(session.Transport()), nil
 }

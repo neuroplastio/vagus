@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { dial, fetchStatement, routeID, statement, verifyStatement, VagusError } from "./client.mjs";
+import { dial, fetchStatement, routeID, statement, ticket, verifyStatement, VagusError } from "./client.mjs";
 
 // The vectors package pin's Go tests check: both must agree on every one.
 const vectors = JSON.parse(readFileSync(new URL("../../pin/testdata/vectors.json", import.meta.url)));
@@ -196,4 +196,30 @@ test("statement fetches and verifies; fetchStatement is null without one", async
   await assert.rejects(statement(relay, good.route), e => e.code === "no-statement");
   mock.mock.mockImplementation(async () => new Response(new Uint8Array(4097), { status: 200 }));
   await assert.rejects(fetchStatement(relay, good.route), e => e.code === "malformed");
+});
+
+test("ticket asks the relay once and returns only a well-formed label", async t => {
+  const label = "c".repeat(32);
+  const calls = [];
+  const mock = t.mock.method(globalThis, "fetch", async (request, init) => {
+    calls.push([request.href, init.method, init.headers["Vagus-Challenge"]]);
+    return new Response(label, { status: 201 });
+  });
+  assert.equal(await ticket("https://relay.example", good.route, { getChallenge: async () => "token" }), label);
+  assert.deepEqual(calls, [["https://relay.example/v1/routes/" + good.route, "POST", "token"]]);
+  await assert.rejects(ticket("https://relay.example", "not a route"), TypeError);
+  mock.mock.mockImplementation(async () => new Response("../" + label, { status: 201 }));
+  await assert.rejects(ticket("https://relay.example", good.route), /invalid admission response/);
+});
+
+test("a ticket from ticket() dials without asking again", async t => {
+  const label = "d".repeat(32);
+  const url = "https://" + good.route + ".relay.example/echo";
+  t.mock.method(globalThis, "fetch", async () => { assert.fail("unexpected fetch"); });
+  transport(t, Recording);
+  const session = await dial(url, { ticket: label, certificateHashes: [new Uint8Array(32).fill(1)] });
+  assert.equal(session.url, url.replace(good.route, label + "." + good.route));
+  for (const bad of [{ ticket: "x" }, { ticket: label, admission: true, relayURL: "https://relay.example" }]) {
+    await assert.rejects(dial(url, { ...bad, certificateHashes: [new Uint8Array(32)] }), TypeError);
+  }
 });

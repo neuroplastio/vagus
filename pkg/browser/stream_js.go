@@ -6,11 +6,14 @@ import (
 	"io"
 	"sync"
 	"syscall/js"
+
+	"neuroplast.io/vagus/pkg/session"
 )
 
 // Stream implements io.ReadWriteCloser. A reader and a writer can make
 // progress independently.
 type Stream struct {
+	inner          *session.Stream // a WebSocket session's stream
 	reader, writer js.Value
 	readMu         sync.Mutex
 	pending        js.Value
@@ -21,6 +24,9 @@ type Stream struct {
 
 // Read retains unread bytes when a browser chunk exceeds the caller's buffer.
 func (s *Stream) Read(b []byte) (int, error) {
+	if s.inner != nil {
+		return s.inner.Read(b)
+	}
 	if len(b) == 0 {
 		return 0, nil
 	}
@@ -53,6 +59,9 @@ func (s *Stream) Read(b []byte) (int, error) {
 
 // Write waits for browser backpressure and copies b before handing it to JS.
 func (s *Stream) Write(b []byte) (int, error) {
+	if s.inner != nil {
+		return s.inner.Write(b)
+	}
 	if r := <-observe(s.writer.Call("write", bytesToJS(b))); r.err != nil {
 		return 0, r.err
 	}
@@ -61,12 +70,18 @@ func (s *Stream) Write(b []byte) (int, error) {
 
 // CloseWrite sends FIN after queued writes. Read remains available for a reply.
 func (s *Stream) CloseWrite() error {
+	if s.inner != nil {
+		return s.inner.CloseWrite()
+	}
 	return (<-observe(s.writer.Call("close"))).err
 }
 
 // Close discards unread input and aborts outstanding writes. Call CloseWrite
 // first when the peer needs a graceful end-of-input.
 func (s *Stream) Close() error {
+	if s.inner != nil {
+		return s.inner.Close()
+	}
 	s.closeOnce.Do(func() {
 		read := observe(s.reader.Call("cancel"))
 		write := observe(s.writer.Call("abort"))

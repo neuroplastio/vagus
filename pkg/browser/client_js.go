@@ -1,23 +1,51 @@
 //go:build js && wasm
 
-// Package browser connects a browser Wasm application to a WebTransport backend.
-// Load web/client.mjs and call its install function before starting Wasm.
+// Package browser connects a browser Wasm application to a service behind a
+// vagus relay: over WebTransport, or, when that can't connect (a network
+// that blocks UDP), over a WebSocket to the relay with Noise inside (package
+// session). Load web/client.mjs and call its install function before
+// starting Wasm.
 package browser
 
 import (
 	"context"
+	"crypto/ecdh"
 	"errors"
+	"net/url"
 	"strings"
 	"syscall/js"
 	"time"
 
 	"neuroplast.io/vagus/pkg/pin"
+	"neuroplast.io/vagus/pkg/session"
 )
 
-// Session multiplexes streams on one browser WebTransport connection.
+// Transport is what a Session runs on.
+type Transport string
+
+const (
+	TransportWebTransport Transport = "webtransport"
+	TransportWebSocket    Transport = "websocket"
+)
+
+// fallbackAfter is how long Dial gives WebTransport before it also tries the
+// WebSocket. The first to connect wins.
+const fallbackAfter = 1500 * time.Millisecond
+
+// Session multiplexes streams on one connection to the service.
 type Session struct {
-	transport js.Value
-	done      chan struct{}
+	transport js.Value         // WebTransport
+	sess      *session.Session // WebSocket
+	done      <-chan struct{}
+}
+
+// Transport says what the session runs on: TransportWebTransport or
+// TransportWebSocket.
+func (s *Session) Transport() Transport {
+	if s.sess != nil {
+		return TransportWebSocket
+	}
+	return TransportWebTransport
 }
 
 // ErrNoStatement is the error when there is no statement to pin: the relay
@@ -62,6 +90,10 @@ type Options struct {
 	TrustRelayOperator bool
 	// Now is when the statement's leaves must be valid; zero means now.
 	Now time.Time
+	// WebTransportOnly keeps Dial from falling back to a WebSocket through
+	// RelayURL when WebTransport doesn't connect within 1.5 seconds, or
+	// fails. The fallback needs a statement that lists Noise keys.
+	WebTransportOnly bool
 }
 
 // FetchStatement reads the statement route routeID's service last published at
@@ -97,23 +129,28 @@ var errNotInstalled = errors.New("browser: call install() from web/client.mjs be
 // Done is closed when the session ends, closed by either side or lost.
 func (s *Session) Done() <-chan struct{} { return s.done }
 
-// Dial opens a WebTransport session to url, https://<route ID>.<domain>/...,
-// pinned as opts says. It checks a statement here, in Go, and hands the
-// browser only the verified hashes. It returns pin.ErrWrongRoute,
-// pin.ErrNoValidLeaf, ErrNoStatement, ErrNoWebTransport and ErrNoHashPinning
-// by name. The context bounds the
-// handshake. Close the returned session to end its lifetime.
+// Dial opens a session to url, https://<route ID>.<domain>/..., pinned as
+// opts says. It checks a statement here, in Go, and hands the browser only
+// the verified hashes. Unless opts.WebTransportOnly, when the statement lists
+// Noise keys and opts names the relay, it also tries a WebSocket through the
+// relay once WebTransport has failed or had 1.5 seconds, and returns the
+// first to connect. It returns pin.ErrWrongRoute, pin.ErrNoValidLeaf,
+// ErrNoStatement, ErrNoWebTransport and ErrNoHashPinning by name. The
+// context bounds the handshake. Close the returned session to end its
+// lifetime.
 func Dial(ctx context.Context, url string, opts Options) (*Session, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	dial := js.Global().Get("vagusDial")
-	if dial.Type() != js.TypeFunction {
+	if js.Global().Get("vagusDial").Type() != js.TypeFunction {
 		return nil, errNotInstalled
 	}
+	var noiseKey *ecdh.PublicKey
+	var route string
 	hashes := opts.CertificateHashes
 	if len(hashes) == 0 && (opts.Statement != nil || opts.RelayURL != "") {
-		route, err := routeOf(url)
+		var err error
+		route, err = routeOf(url)
 		if err != nil {
 			return nil, err
 		}
@@ -134,18 +171,173 @@ func Dial(ctx context.Context, url string, opts Options) (*Session, error) {
 		for _, l := range st.Leaves {
 			hashes = append(hashes, l.SHA256)
 		}
+		noiseKey = newestNoiseKey(st.NoiseKeys)
 	}
 	if len(hashes) == 0 && !opts.TrustRelayOperator {
 		return nil, ErrNoStatement
 	}
+	if opts.WebTransportOnly || opts.RelayURL == "" || noiseKey == nil {
+		return dialWebTransport(ctx, url, opts, hashes, "")
+	}
+	// A challenge the page answers takes as long as the person does: the
+	// fallback's timer starts once WebTransport's ticket is in hand.
+	var ticket string
+	if opts.Admission {
+		var err error
+		if ticket, err = fetchTicket(ctx, opts.RelayURL, route); err != nil {
+			return nil, err
+		}
+	}
+	return race(ctx,
+		func(ctx context.Context) (*Session, error) { return dialWebTransport(ctx, url, opts, hashes, ticket) },
+		func(ctx context.Context) (*Session, error) { return dialWebSocket(ctx, url, opts, route, noiseKey) })
+}
 
+// newestNoiseKey is the valid Noise key with the latest NotAfter, or nil.
+func newestNoiseKey(keys []pin.NoiseKey) *ecdh.PublicKey {
+	var newest *pin.NoiseKey
+	for i := range keys {
+		if newest == nil || keys[i].NotAfter.After(newest.NotAfter) {
+			newest = &keys[i]
+		}
+	}
+	if newest == nil {
+		return nil
+	}
+	k, err := ecdh.X25519().NewPublicKey(newest.Key[:])
+	if err != nil {
+		return nil
+	}
+	return k
+}
+
+type attempt struct {
+	s         *Session
+	err       error
+	websocket bool
+}
+
+// race runs webTransport, then webSocket once webTransport has failed or had
+// fallbackAfter, and returns the first session; it closes one that connects
+// later. When both fail, it returns webTransport's error.
+func race(ctx context.Context, webTransport, webSocket func(context.Context) (*Session, error)) (*Session, error) {
+	ctx, cancel := context.WithCancel(ctx)
+	results := make(chan attempt, 2)
+	run := func(dial func(context.Context) (*Session, error), ws bool) {
+		s, err := dial(ctx)
+		results <- attempt{s, err, ws}
+	}
+	go run(webTransport, false)
+	timer := time.NewTimer(fallbackAfter)
+	defer timer.Stop()
+	running, fellBack := 1, false
+	fallBack := func() {
+		if !fellBack {
+			fellBack = true
+			running++
+			go run(webSocket, true)
+		}
+	}
+	var wtErr error
+	for {
+		select {
+		case <-timer.C:
+			fallBack()
+			continue
+		case r := <-results:
+			running--
+			if r.err == nil {
+				cancel()
+				if running > 0 {
+					go func() {
+						if late := <-results; late.err == nil {
+							_ = late.s.Close()
+						}
+					}()
+				}
+				return r.s, nil
+			}
+			if !r.websocket {
+				wtErr = r.err
+				fallBack()
+			}
+			if running == 0 {
+				cancel()
+				if wtErr != nil {
+					return nil, errors.Join(wtErr, r.err)
+				}
+				return nil, r.err
+			}
+		}
+	}
+}
+
+// dialWebSocket runs a session to route's service through the relay's
+// WebSocket, with Noise to key, asking for url's path.
+func dialWebSocket(ctx context.Context, rawURL string, opts Options, route string, key *ecdh.PublicKey) (*Session, error) {
+	target, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, err
+	}
+	relay, err := url.Parse(opts.RelayURL)
+	if err != nil || relay.Scheme != "https" || relay.Host == "" {
+		return nil, errors.New("browser: RelayURL must be an https:// origin")
+	}
+	label := route
+	if opts.Admission {
+		if label, err = fetchTicket(ctx, opts.RelayURL, route); err != nil {
+			return nil, err
+		}
+	}
+	ws, err := openWebSocket(ctx, "wss://"+relay.Host+"/v1/sessions/"+label)
+	if err != nil {
+		return nil, err
+	}
+	s, err := session.Dial(ctx, ws, route, key, target.RequestURI())
+	if err != nil {
+		_ = ws.Close()
+		return nil, err
+	}
+	return &Session{sess: s, done: s.Done()}, nil
+}
+
+// fetchTicket asks the relay for an admission ticket through client.mjs.
+func fetchTicket(ctx context.Context, relayURL, route string) (string, error) {
+	fetch := js.Global().Get("vagusTicket")
+	if fetch.Type() != js.TypeFunction {
+		return "", errNotInstalled
+	}
+	controller := js.Global().Get("AbortController").New()
+	o := js.Global().Get("Object").New()
+	o.Set("signal", controller.Get("signal"))
+	select {
+	case r := <-observe(fetch.Invoke(relayURL, route, o)):
+		if r.err != nil {
+			return "", r.err
+		}
+		return r.value.String(), nil
+	case <-ctx.Done():
+		controller.Call("abort")
+		return "", ctx.Err()
+	}
+}
+
+// dialWebTransport opens the WebTransport session, pinned to hashes or, with
+// none, trusting the relay's operator, with ticket when it has one.
+func dialWebTransport(ctx context.Context, url string, opts Options, hashes [][32]byte, ticket string) (*Session, error) {
+	dial := js.Global().Get("vagusDial")
 	controller := js.Global().Get("AbortController").New()
 	o := js.Global().Get("Object").New()
 	o.Set("signal", controller.Get("signal"))
 	if opts.RelayURL != "" {
 		o.Set("relayURL", opts.RelayURL)
 	}
-	o.Set("admission", opts.Admission)
+	if ticket != "" {
+		o.Set("ticket", ticket)
+		o.Set("admission", false)
+	} else {
+		o.Set("admission", opts.Admission)
+	}
 	o.Set("trustRelayOperator", opts.TrustRelayOperator)
 	if len(hashes) > 0 {
 		list := js.Global().Get("Array").New(len(hashes))
@@ -161,9 +353,10 @@ func Dial(ctx context.Context, url string, opts Options) (*Session, error) {
 		if r.err != nil {
 			return nil, r.err
 		}
-		s := &Session{transport: r.value, done: make(chan struct{})}
+		done := make(chan struct{})
+		s := &Session{transport: r.value, done: done}
 		closed := observe(r.value.Get("closed"))
-		go func() { <-closed; close(s.done) }()
+		go func() { <-closed; close(done) }()
 		return s, nil
 	case <-ctx.Done():
 		controller.Call("abort")
@@ -191,6 +384,13 @@ func routeOf(url string) (string, error) {
 
 // OpenStream opens an independent, ordered bidirectional byte stream.
 func (s *Session) OpenStream() (*Stream, error) {
+	if s.sess != nil {
+		st, err := s.sess.OpenStream(context.Background())
+		if err != nil {
+			return nil, err
+		}
+		return &Stream{inner: st}, nil
+	}
 	r := <-observe(s.transport.Call("createBidirectionalStream"))
 	if r.err != nil {
 		return nil, r.err
@@ -203,6 +403,9 @@ func (s *Session) OpenStream() (*Stream, error) {
 
 // Close terminates the session and all its streams. Repeated calls are safe.
 func (s *Session) Close() error {
+	if s.sess != nil {
+		return s.sess.Close()
+	}
 	s.transport.Call("close")
 	return nil
 }

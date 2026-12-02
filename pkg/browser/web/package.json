@@ -1,0 +1,35 @@
+{
+  "name": "@neuroplastio/vagus",
+  "version": "0.1.0",
+  "description": "Browser client for vagus: WebTransport to a service through a vagus relay, pinned to the route ID, with the relay unable to impersonate the service",
+  "type": "module",
+  "license": "Apache-2.0",
+  "exports": {
+    ".": {
+      "types": "./client.d.mts",
+      "default": "./client.mjs"
+    }
+  },
+  "files": [
+    "client.mjs",
+    "client.d.mts",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/neuroplastio/vagus.git",
+    "directory": "pkg/browser/web"
+  },
+  "homepage": "https://github.com/neuroplastio/vagus/blob/main/docs/browser.md",
+  "bugs": "https://github.com/neuroplastio/vagus/issues",
+  "keywords": [
+    "webtransport",
+    "quic",
+    "relay",
+    "certificate-pinning"
+  ]
+}
