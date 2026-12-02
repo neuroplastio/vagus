@@ -327,9 +327,10 @@ and the client sends that name (without Encrypted ClientHello). The
   lists every limit.
 - **Floods.** Spoofed QUIC Initials can fill the relay's tables. Rate-limit
   UDP at your provider's edge if your relay is a target.
-- **Logs.** The relay logs to stderr through Go's `log/slog`: oversize
-  datagrams once per link as a warning; with `-debug`, failed connector
-  admissions and Initials dropped for want of a ticket.
+- **Logs.** The relay logs nothing about clients by default. With `-debug`
+  it logs to stderr through Go's `log/slog`: a count of Initials dropped for
+  want of a ticket (one line every ten seconds), failed connector admissions,
+  and return datagrams it couldn't send. These lines carry no addresses.
 
 ## One name per relay
 

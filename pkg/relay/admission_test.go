@@ -2,6 +2,8 @@ package relay
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -256,5 +258,13 @@ func TestUnticketedReports(t *testing.T) {
 	}
 	if n, ok := r.countUnticketed(t0.Add(unticketedEvery)); !ok || n != 100 {
 		t.Fatalf("after the interval: %d, %v", n, ok)
+	}
+}
+
+func TestWithoutAddresses(t *testing.T) {
+	client := &net.UDPAddr{IP: net.IPv4(198, 51, 100, 7), Port: 5678}
+	err := &net.OpError{Op: "write", Net: "udp", Addr: client, Err: errors.New("sendmsg: no buffer space available")}
+	if got := withoutAddresses(err).Error(); strings.Contains(got, "198.51.100.7") || got != "sendmsg: no buffer space available" {
+		t.Fatalf("got %q", got)
 	}
 }

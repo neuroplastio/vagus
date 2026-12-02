@@ -234,7 +234,7 @@ func (r *router) hold(ctx context.Context, c *quic.Conn) {
 	l, id, err := protocol.Admit(auth, c)
 	cancel()
 	if err != nil {
-		slog.Debug("admission failed", "error", err)
+		slog.Debug("admission failed", "error", withoutAddresses(err))
 		return
 	}
 	r.mu.Lock()
@@ -353,7 +353,7 @@ func (r *router) hold(ctx context.Context, c *quic.Conn) {
 			r.mu.Unlock()
 		}
 		if _, err := r.udp.WriteToUDPAddrPort(b, addr); err != nil {
-			slog.Debug("drop return datagram", "error", err)
+			slog.Debug("drop return datagram", "error", withoutAddresses(err))
 		}
 	}
 }
@@ -570,4 +570,14 @@ func (r *router) expireRoutes(ctx context.Context) {
 			r.mu.Unlock()
 		}
 	}
+}
+
+// withoutAddresses is err without the addresses a *net.OpError names, so a
+// log line about a client's packet never carries the client's address.
+func withoutAddresses(err error) error {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Err != nil {
+		return op.Err
+	}
+	return err
 }
