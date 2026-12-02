@@ -168,7 +168,7 @@ them.
 - [Browser admission](docs/admission.md): let only your own web pages open routes.
 - [Browser client](docs/browser.md): JavaScript, TypeScript and TinyGo, and pinning.
 - [Go integration](docs/go-integration.md): embed the relay or the connector.
-- [Native handoff](docs/native-handoff.md): hand a route from one program to another.
+- [Native handoff](docs/native-handoff.md): give another program an address or connection string through a link that expires in five minutes, without the service seeing it.
 - [Protocol](docs/protocol.md): admission, routing and framing on the wire.
 - [Security and threat model](docs/security.md): what each party can see and do.
 - [Performance](docs/performance.md): what a packet costs the relay and the connector.
