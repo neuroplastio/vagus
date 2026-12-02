@@ -18,6 +18,10 @@ jobs:
       contents: read
       id-token: write
     env:
+      AWS_ROLE_ARN: arn:aws:iam::816026731201:role/github-pkg-publish-vagus
+      BUCKET: neuroplastio-pkg
+      KMS_KEY: alias/release-signing
+      DISTRIBUTION_ID: E2JRO3ARI7TXDT
       ENGRAM_SIGNERS: release@neuroplast.io namespaces="engram" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDCsEZcn1tiubvKQzEVs5pJ4QVXoFmSDtO+k6SdetUdf
     steps:
       - uses: actions/checkout@v7
@@ -44,12 +48,12 @@ jobs:
           sh "$RUNNER_TEMP/engram-install.sh" engram "$RUNNER_TEMP/bin"
       - uses: aws-actions/configure-aws-credentials@v6
         with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
           aws-region: us-east-1
       - name: Publish signed relay build
         run: |
-          "$RUNNER_TEMP/bin/engram" publish --bucket "${{ vars.BUCKET }}" --kms "${{ vars.KMS_KEY }}" \
-            --cloudfront "${{ vars.DISTRIBUTION_ID }}" --project vagus --channel dev --retention 720h \
+          "$RUNNER_TEMP/bin/engram" publish --bucket "$BUCKET" --kms "$KMS_KEY" \
+            --cloudfront "$DISTRIBUTION_ID" --project vagus --channel dev --retention 720h \
             --commit "$GITHUB_SHA" --version "${GITHUB_SHA:0:12}" --time "$(git show -s --format=%cI HEAD)" \
             vagus/linux/amd64=vagus_linux_amd64.tar.gz
       - name: Verify published binary
