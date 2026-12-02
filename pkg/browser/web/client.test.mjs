@@ -313,3 +313,19 @@ test("admission takes the statement the relay sends with the ticket, else fetche
   await dial(url, options);
   assert.deepEqual(fetched, ["routes", "statements"]);
 });
+
+test("a passed challenge with a key brings a clearance", async t => {
+  const url = "https://" + good.route + ".relay.example/echo";
+  const key = new Uint8Array(32).fill(7);
+  const clearance = new Uint8Array([1, 2, 3, 250]);
+  let sentKey;
+  t.mock.method(globalThis, "fetch", async (request, init) => {
+    sentKey = init.headers["Vagus-Clearance-Key"];
+    return new Response("b".repeat(32), { status: 201, headers: { "Vagus-Clearance": btoa(String.fromCharCode(...clearance)) } });
+  });
+  const got = [];
+  await ticket("https://relay.example", url, { getChallenge: async () => "token", clearanceKey: key, onClearance: c => got.push(c) });
+  assert.equal(sentKey, btoa(String.fromCharCode(...key)));
+  assert.deepEqual(got, [clearance]);
+  await assert.rejects(ticket("https://relay.example", url, { getChallenge: async () => "token", clearanceKey: new Uint8Array(3) }), TypeError);
+});

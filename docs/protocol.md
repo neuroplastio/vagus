@@ -102,6 +102,10 @@ A pass is a MessagePack map `{pass, signature}`, at most 256 bytes:
 
 A request for a ticket with a pass is a `POST /v1/routes/<route-id>` with `Content-Type: application/vnd.vagus.admission+msgpack` and a body of at most 512 bytes, a MessagePack map `{pass, at, signature}`: the pass, the time as a MessagePack timestamp in whole milliseconds, and the client key's Ed25519 signature over `"vagus admission v1\x00"`, the lowercase host `<route-id>.<domain>`, a zero byte, and `at` as 8 big-endian bytes of Unix milliseconds. `pkg/pin/testdata/admissions.json` holds vectors that the Go and JavaScript clients share.
 
+### Clearances
+
+A clearance is a MessagePack map `{clearance, mac}`: `clearance` is an encoded MessagePack map `{client, not_before, not_after}` (the client's 32-byte Ed25519 public key and MessagePack timestamps), and `mac` is the HMAC-SHA256, under a key only the relay holds, of `"vagus clearance v1\x00"`, the page's origin, a zero byte, and the `clearance` bytes. A client sends it in a request's `pass` field; only the relay that made it can check it.
+
 ### Round-trip probe
 
 `connector.Probe` measures one exchange without claiming a route. It opens a fresh connection, sends `hello` with a throwaway key, waits for `challenge`, and closes the connection.

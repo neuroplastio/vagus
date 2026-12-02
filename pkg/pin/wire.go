@@ -59,3 +59,16 @@ type msgAdmission struct {
 	At        time.Time `msg:"at"`
 	Signature []byte    `msg:"signature,limit=64"`
 }
+
+// A clearance travels sealed: msgSealedClearance holds the encoded
+// msgClearance and the relay's HMAC over it and the page's origin.
+type msgSealedClearance struct {
+	Clearance []byte `msg:"clearance,limit=96"`
+	MAC       []byte `msg:"mac,limit=32"`
+}
+
+type msgClearance struct {
+	Client    []byte    `msg:"client,limit=32"` // the client's Ed25519 key
+	NotBefore time.Time `msg:"not_before"`
+	NotAfter  time.Time `msg:"not_after"`
+}

@@ -19,6 +19,8 @@ export type DialOptions = {
   getChallenge?: (route: string, signal?: AbortSignal) => Promise<string>;
   pass?: Uint8Array<ArrayBuffer>;
   signAdmission?: (message: Uint8Array<ArrayBuffer>) => Promise<Uint8Array<ArrayBuffer>>;
+  clearanceKey?: Uint8Array<ArrayBuffer>;
+  onClearance?: (clearance: Uint8Array<ArrayBuffer>) => void;
   ticket?: string;
   statement?: Uint8Array<ArrayBuffer>;
   certificateHashes?: Uint8Array<ArrayBuffer>[];
@@ -27,7 +29,7 @@ export type DialOptions = {
   now?: Date;
 };
 export function dial(url: string, options?: DialOptions): Promise<WebTransport>;
-export type TicketOptions = Pick<DialOptions, "pass" | "signAdmission" | "getChallenge" | "signal">;
+export type TicketOptions = Pick<DialOptions, "pass" | "signAdmission" | "getChallenge" | "clearanceKey" | "onClearance" | "signal">;
 export function ticket(relayURL: string, url: string, options?: TicketOptions): Promise<string>;
 export function fetchStatement(relayURL: string, id: string, options?: {
   signal?: AbortSignal;
@@ -38,4 +40,4 @@ export function statement(relayURL: string, id: string, options?: {
 }): Promise<Statement>;
 export function verifyStatement(bytes: Uint8Array<ArrayBuffer>, id: string, now?: Date): Promise<Statement>;
 export function routeID(key: Uint8Array<ArrayBuffer>): Promise<string>;
-export function install(options?: Omit<DialOptions, "signal" | "pass" | "signAdmission" | "ticket" | "statement" | "certificateHashes" | "now">): void;
+export function install(options?: Omit<DialOptions, "signal" | "pass" | "signAdmission" | "clearanceKey" | "onClearance" | "ticket" | "statement" | "certificateHashes" | "now">): void;

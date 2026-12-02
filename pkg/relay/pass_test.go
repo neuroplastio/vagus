@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
+	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 	"time"
 
@@ -106,17 +108,81 @@ func TestPassSkipsTheChallenge(t *testing.T) {
 	for n := range maxPassClientsPerRoute + 1 {
 		var k [32]byte
 		k[0], k[1], k[2] = 0xfe, byte(n>>8), byte(n)
-		got := i.usePass("other", k[:], now, now)
+		got := i.usePass("route other", k[:], now, now)
 		if (n < maxPassClientsPerRoute) != (got == http.StatusOK) {
 			t.Fatalf("client %d of one route: %d", n, got)
 		}
 	}
-	if got := i.usePass(id, make([]byte, 32), now, now); got != http.StatusOK {
+	if got := i.usePass("route "+id, make([]byte, 32), now, now); got != http.StatusOK {
 		t.Fatalf("another route, with one route's share full: %d", got)
 	}
 	// Expiry forgets what can no longer be taken.
 	i.expire(now.Add(5 * time.Minute))
 	if len(i.passes) != 0 || len(i.passRoutes) != 0 {
 		t.Fatalf("%d pass clients kept", len(i.passes))
+	}
+}
+
+// A page that passes the challenge with a key gets a clearance, which then
+// skips the challenge from that origin, for any route at this relay; a
+// relay that asks no challenge issues none.
+func TestClearanceAfterChallenge(t *testing.T) {
+	const origin = "https://app.example"
+	routePub, _, _ := ed25519.GenerateKey(rand.Reader)
+	otherPub, _, _ := ed25519.GenerateKey(rand.Reader)
+	clientPub, clientKey, _ := ed25519.GenerateKey(rand.Reader)
+	id, other := pin.RouteID(routePub), pin.RouteID(otherPub)
+	ip := netip.MustParseAddr("192.0.2.1")
+	challenges := 0
+	i, err := newIssuer(Admission{Origins: []string{origin, "https://two.example"}, AttemptsPerMinute: 100, Verify: func(_ context.Context, _, _, token string, _ netip.Addr) bool {
+		challenges++
+		return token == "solved"
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := router{issuer: i, endpoints: map[string]*connector{id: new(connector), other: new(connector)}, suffix: ".relay.example"}
+	post := func(route, from string, header http.Header, body []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/v1/routes/"+route, bytes.NewReader(body))
+		req.RemoteAddr = netip.AddrPortFrom(ip, 4321).String()
+		req.Header.Set("Origin", from)
+		req.Header.Set("Sec-Fetch-Mode", "cors")
+		req.Header.Set("Sec-Fetch-Dest", "empty")
+		for k, v := range header {
+			req.Header[k] = v
+		}
+		res := httptest.NewRecorder()
+		r.ServeHTTP(res, req)
+		if res.Code == http.StatusCreated {
+			i.consume(res.Body.String(), ip, time.Now())
+		}
+		return res
+	}
+	res := post(id, origin, http.Header{"Vagus-Challenge": {"solved"}, ClearanceKeyHeader: {base64.StdEncoding.EncodeToString(clientPub)}}, nil)
+	clearance, err := base64.StdEncoding.DecodeString(res.Header().Get(ClearanceHeader))
+	if res.Code != http.StatusCreated || err != nil || len(clearance) == 0 || !strings.Contains(res.Header().Get("Access-Control-Expose-Headers"), ClearanceHeader) {
+		t.Fatalf("a clearance after the challenge: %d %v", res.Code, err)
+	}
+	withClearance := func(route string, at time.Time) []byte {
+		b, err := pin.SignAdmission(clearance, route+".relay.example", at, func(m []byte) ([]byte, error) { return ed25519.Sign(clientKey, m), nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	asAdmission := http.Header{"Content-Type": {AdmissionContentType}}
+	now := time.Now()
+	if res := post(other, origin, asAdmission, withClearance(other, now)); res.Code != http.StatusCreated || challenges != 1 {
+		t.Fatalf("another route with the clearance: %d, %d challenges", res.Code, challenges)
+	}
+	if res := post(id, "https://two.example", asAdmission, withClearance(id, now.Add(time.Millisecond))); res.Code != http.StatusUnauthorized {
+		t.Fatalf("from another origin: %d", res.Code)
+	}
+	if res := post(id, origin, http.Header{"Vagus-Challenge": {"solved"}, ClearanceKeyHeader: {"not a key"}}, nil); res.Code != http.StatusBadRequest {
+		t.Fatalf("a malformed key: %d", res.Code)
+	}
+	plain, err := newIssuer(Admission{Origins: []string{origin}})
+	if err != nil || plain.clearer != nil {
+		t.Fatal("a relay without a challenge keeps a clearance key")
 	}
 }

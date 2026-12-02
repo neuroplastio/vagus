@@ -112,6 +112,102 @@ func (z *msgAdmission) Msgsize() (s int) {
 }
 
 // DecodeMsg implements msgp.Decodable
+func (z *msgClearance) DecodeMsg(dc *msgp.Reader) (err error) {
+	var field []byte
+	_ = field
+	var zb0001 uint32
+	zb0001, err = dc.ReadMapHeader()
+	if err != nil {
+		err = msgp.WrapError(err)
+		return
+	}
+	if zb0001 > z5817a858limitMaps {
+		err = msgp.ErrLimitExceeded
+		return
+	}
+	for zb0001 > 0 {
+		zb0001--
+		field, err = dc.ReadMapKeyPtr()
+		if err != nil {
+			err = msgp.WrapError(err)
+			return
+		}
+		switch msgp.UnsafeString(field) {
+		case "client":
+			z.Client, err = dc.ReadBytesLimit(z.Client, 32)
+			if err == nil && z.Client == nil {
+				z.Client = []byte{}
+			}
+			if err != nil {
+				err = msgp.WrapError(err, "Client")
+				return
+			}
+		case "not_before":
+			z.NotBefore, err = dc.ReadTimeUTC()
+			if err != nil {
+				err = msgp.WrapError(err, "NotBefore")
+				return
+			}
+		case "not_after":
+			z.NotAfter, err = dc.ReadTimeUTC()
+			if err != nil {
+				err = msgp.WrapError(err, "NotAfter")
+				return
+			}
+		default:
+			err = dc.Skip()
+			if err != nil {
+				err = msgp.WrapError(err)
+				return
+			}
+		}
+	}
+	return
+}
+
+// EncodeMsg implements msgp.Encodable
+func (z *msgClearance) EncodeMsg(en *msgp.Writer) (err error) {
+	// map header, size 3
+	// write "client"
+	err = en.Append(0x83, 0xa6, 0x63, 0x6c, 0x69, 0x65, 0x6e, 0x74)
+	if err != nil {
+		return
+	}
+	err = en.WriteBytes(z.Client)
+	if err != nil {
+		err = msgp.WrapError(err, "Client")
+		return
+	}
+	// write "not_before"
+	err = en.Append(0xaa, 0x6e, 0x6f, 0x74, 0x5f, 0x62, 0x65, 0x66, 0x6f, 0x72, 0x65)
+	if err != nil {
+		return
+	}
+	err = en.WriteTimeExt(z.NotBefore)
+	if err != nil {
+		err = msgp.WrapError(err, "NotBefore")
+		return
+	}
+	// write "not_after"
+	err = en.Append(0xa9, 0x6e, 0x6f, 0x74, 0x5f, 0x61, 0x66, 0x74, 0x65, 0x72)
+	if err != nil {
+		return
+	}
+	err = en.WriteTimeExt(z.NotAfter)
+	if err != nil {
+		err = msgp.WrapError(err, "NotAfter")
+		return
+	}
+	return
+}
+
+// Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
+func (z *msgClearance) Msgsize() (s int) {
+	s = 1 + 7 + msgp.BytesPrefixSize + len(z.Client) + 11 + msgp.TimeSize + 10 + msgp.TimeSize
+	return
+}
+
+// DecodeMsg implements msgp.Decodable
 func (z *msgLeaf) DecodeMsg(dc *msgp.Reader) (err error) {
 	var field []byte
 	_ = field
@@ -415,6 +511,89 @@ func (z *msgPass) EncodeMsg(en *msgp.Writer) (err error) {
 // Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
 func (z *msgPass) Msgsize() (s int) {
 	s = 1 + 6 + msgp.BytesPrefixSize + len(z.Route) + 7 + msgp.BytesPrefixSize + len(z.Client) + 11 + msgp.TimeSize + 10 + msgp.TimeSize
+	return
+}
+
+// DecodeMsg implements msgp.Decodable
+func (z *msgSealedClearance) DecodeMsg(dc *msgp.Reader) (err error) {
+	var field []byte
+	_ = field
+	var zb0001 uint32
+	zb0001, err = dc.ReadMapHeader()
+	if err != nil {
+		err = msgp.WrapError(err)
+		return
+	}
+	if zb0001 > z5817a858limitMaps {
+		err = msgp.ErrLimitExceeded
+		return
+	}
+	for zb0001 > 0 {
+		zb0001--
+		field, err = dc.ReadMapKeyPtr()
+		if err != nil {
+			err = msgp.WrapError(err)
+			return
+		}
+		switch msgp.UnsafeString(field) {
+		case "clearance":
+			z.Clearance, err = dc.ReadBytesLimit(z.Clearance, 96)
+			if err == nil && z.Clearance == nil {
+				z.Clearance = []byte{}
+			}
+			if err != nil {
+				err = msgp.WrapError(err, "Clearance")
+				return
+			}
+		case "mac":
+			z.MAC, err = dc.ReadBytesLimit(z.MAC, 32)
+			if err == nil && z.MAC == nil {
+				z.MAC = []byte{}
+			}
+			if err != nil {
+				err = msgp.WrapError(err, "MAC")
+				return
+			}
+		default:
+			err = dc.Skip()
+			if err != nil {
+				err = msgp.WrapError(err)
+				return
+			}
+		}
+	}
+	return
+}
+
+// EncodeMsg implements msgp.Encodable
+func (z *msgSealedClearance) EncodeMsg(en *msgp.Writer) (err error) {
+	// map header, size 2
+	// write "clearance"
+	err = en.Append(0x82, 0xa9, 0x63, 0x6c, 0x65, 0x61, 0x72, 0x61, 0x6e, 0x63, 0x65)
+	if err != nil {
+		return
+	}
+	err = en.WriteBytes(z.Clearance)
+	if err != nil {
+		err = msgp.WrapError(err, "Clearance")
+		return
+	}
+	// write "mac"
+	err = en.Append(0xa3, 0x6d, 0x61, 0x63)
+	if err != nil {
+		return
+	}
+	err = en.WriteBytes(z.MAC)
+	if err != nil {
+		err = msgp.WrapError(err, "MAC")
+		return
+	}
+	return
+}
+
+// Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
+func (z *msgSealedClearance) Msgsize() (s int) {
+	s = 1 + 10 + msgp.BytesPrefixSize + len(z.Clearance) + 4 + msgp.BytesPrefixSize + len(z.MAC)
 	return
 }
 

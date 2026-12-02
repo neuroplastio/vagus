@@ -145,7 +145,7 @@ async function post(api, id, headers, body, signal) {
 
 // admitted reads a ticket, and the route's statement the relay sends beside
 // it (null from a relay that sends none, or an oversize one).
-async function admitted(response) {
+async function admitted(response, onClearance) {
   if (response.status !== 201) throw new Error("route admission failed (HTTP " + response.status + ")");
   const label = await response.text();
   if (!TICKET.test(label)) throw new Error("invalid admission response");
@@ -158,6 +158,16 @@ async function admitted(response) {
       statement = null;
     }
   }
+  const encodedClearance = response.headers.get("Vagus-Clearance");
+  let clearance = null;
+  if (encodedClearance && onClearance && encodedClearance.length <= 512) {
+    try {
+      clearance = Uint8Array.from(atob(encodedClearance), c => c.charCodeAt(0));
+    } catch {
+      // A malformed clearance is no clearance.
+    }
+  }
+  if (clearance) onClearance(clearance);
   return { ticket: label, statement };
 }
 
@@ -176,9 +186,14 @@ export async function ticket(relayURL, url, options = {}) {
   return (await admit(relayURL, url, options)).ticket;
 }
 
+// With clearanceKey, the page's Ed25519 public key, a relay that challenges
+// answers a passed challenge with a clearance for that key: onClearance gets
+// it, and the page presents it as pass, with signAdmission signing with the
+// key, at that relay for hours.
+//
 // admit is ticket, returning the route's statement too when the relay sends
 // it: { ticket, statement }.
-async function admit(relayURL, url, { pass, signAdmission, getChallenge, signal } = {}) {
+async function admit(relayURL, url, { pass, signAdmission, getChallenge, clearanceKey, onClearance, signal } = {}) {
   const api = relayOrigin(relayURL);
   const { target, id } = routeOf(url);
   let refused = "";
@@ -210,8 +225,14 @@ async function admit(relayURL, url, { pass, signAdmission, getChallenge, signal 
     }
     headers["Vagus-Challenge"] = token;
   }
+  if (clearanceKey !== undefined) {
+    if (!(clearanceKey instanceof Uint8Array) || clearanceKey.length !== 32) {
+      throw new TypeError("clearanceKey must be a 32-byte Ed25519 public key");
+    }
+    headers["Vagus-Clearance-Key"] = btoa(String.fromCharCode(...clearanceKey));
+  }
   try {
-    return await admitted(await post(api, id, headers, undefined, signal));
+    return await admitted(await post(api, id, headers, undefined, signal), onClearance);
   } catch (e) {
     if (refused && e instanceof Error && !(e instanceof TypeError)) e.message = refused + e.message;
     throw e;
@@ -235,7 +256,7 @@ async function admit(relayURL, url, { pass, signAdmission, getChallenge, signal 
 // getChallenge supplies it when one is required (see ticket). A ticket from
 // ticket() is dialed with instead of asking for one.
 export async function dial(url, {
-  relayURL, admission = false, getChallenge, pass, signAdmission, ticket: label, statement, certificateHashes,
+  relayURL, admission = false, getChallenge, pass, signAdmission, clearanceKey, onClearance, ticket: label, statement, certificateHashes,
   trustRelayOperator = false, signal, now = new Date(),
 } = {}) {
   signal?.throwIfAborted();
@@ -251,7 +272,7 @@ export async function dial(url, {
 
   // A ticket comes with the route's statement, so admission goes first.
   const granted = admission
-    ? await admit(api.href, target.href, { pass, signAdmission, getChallenge, signal })
+    ? await admit(api.href, target.href, { pass, signAdmission, getChallenge, clearanceKey, onClearance, signal })
     : undefined;
   let hashes = certificateHashes;
   if (hashes !== undefined) {

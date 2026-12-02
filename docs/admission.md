@@ -83,6 +83,27 @@ const session = await dial(backendURL, {
 
 In TinyGo, set `browser.Options.Pass` and `SignAdmission`. A pass only skips the challenge: the service still decides what the client may do once connected, so revoking a client means refusing it there and issuing it no new pass. A pass shows the relay a client key that stays the same across the client's requests, so the relay can link them across addresses and networks.
 
+## Clearances after a challenge
+
+A relay that asks a challenge also remembers a page that passed one. With the challenge, the page may send an Ed25519 public key of its own in a `Vagus-Clearance-Key` header (standard base64). The relay answers the ticket with a clearance for that key in a `Vagus-Clearance` header. A clearance is the key, a validity window, and the relay's HMAC over them and the page's `Origin`. The page presents it exactly as it would a route's pass, signing each request with its key, and skips the challenge:
+
+- for any route at that relay, from the same origin;
+- for 12 hours (`relay.Admission.ClearanceLifetime`);
+- until the relay restarts, since the HMAC key lives only in its memory.
+
+The same per-key allowance, replay check and table apply as for passes, with one origin's clearances held to 1,024 client keys, as one route's passes are.
+
+```js
+const session = await dial(backendURL, {
+  relayURL, admission: true, getChallenge,
+  clearanceKey: publicKeyBytes,          // 32 bytes, from a non-extractable key pair
+  onClearance: c => store(c),            // present it as `pass` next time
+  signAdmission,
+});
+```
+
+In TinyGo, set `browser.Options.ClearanceKey`, `OnClearance` and `SignAdmission`. With `SignAdmission` set, a dial that falls back to the WebSocket presents the clearance it just received there, so a dial asks at most one challenge. A clearance, like a pass, shows the relay a key that stays the same across the page's requests while it lasts.
+
 ## Turnstile verification
 
 To raise the cost of automated clients, configure a Cloudflare Turnstile widget for your allowed page hostnames. Mount the widget secret file read-only on the relay host and pass `-turnstile-secret-file=/run/secrets/turnstile`. Place the public site key in your web page. When configured, every ticket request must pass Turnstile verification. Cloudflare receives the challenge token and client IP. When unconfigured, the relay makes no outbound verification requests.

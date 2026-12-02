@@ -3,6 +3,7 @@ package relay
 import (
 	"container/list"
 	"context"
+	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/tls"
 	"encoding/base64"
@@ -37,7 +38,22 @@ type Admission struct {
 	// Verify optionally requires an application-supplied challenge. It runs
 	// after rate limiting and before issuance. Origin is an allowed origin.
 	Verify func(ctx context.Context, origin, endpoint, token string, ip netip.Addr) bool
+	// ClearanceLifetime is how long a clearance lasts, when Verify asks a
+	// challenge: after a page passes it with a key in ClearanceKeyHeader,
+	// the relay answers with a clearance for that key and origin, which
+	// skips the challenge as a route's pass does, at this relay and until
+	// the relay restarts. Zero selects 12 hours, a negative lifetime issues
+	// none, and it may not pass pin.MaxPassLifetime.
+	ClearanceLifetime time.Duration
 }
+
+// ClearanceKeyHeader carries a page's Ed25519 public key, in standard
+// base64, with a challenge: the relay answers with a clearance for it in
+// ClearanceHeader.
+const (
+	ClearanceKeyHeader = "Vagus-Clearance-Key"
+	ClearanceHeader    = "Vagus-Clearance"
+)
 
 type ticket struct {
 	ip       netip.Addr
@@ -57,8 +73,9 @@ const (
 	maxIPv6SubnetsPer48 = 32
 	// passesPerMinute is each pass client key's allowance of requests, and
 	// maxPassClients the client keys the relay tracks at once, of which one
-	// route's passes may hold maxPassClientsPerRoute: a route that mints
-	// passes for throwaway keys fills its own share, not the table.
+	// route's passes, or one origin's clearances, may hold
+	// maxPassClientsPerRoute: whoever mints passes or clearances for
+	// throwaway keys fills its own share, not the table.
 	passesPerMinute        = 10
 	maxPassClients         = 4096
 	maxPassClientsPerRoute = 1024
@@ -68,7 +85,7 @@ const (
 // and the times it signed, each refused again until it is too old to be
 // taken anyway.
 type passUse struct {
-	route string
+	share string
 	count int
 	end   time.Time
 	seen  map[int64]time.Time
@@ -82,8 +99,11 @@ type issuer struct {
 	waiting map[netip.Addr]int
 	checks  chan struct{}
 	passes  map[[32]byte]*passUse
-	// passRoutes counts the client keys in passes by route.
+	// passRoutes counts the client keys in passes by share: a route's, for
+	// its passes, or an origin's, for clearances.
 	passRoutes map[string]int
+	// clearer seals clearances, nil when the relay issues none.
+	clearer *pin.Clearer
 }
 
 // limiter allows each source (an IPv4 address or IPv6 /64) perMinute
@@ -119,6 +139,12 @@ func newIssuer(policy Admission) (*issuer, error) {
 	if policy.AttemptsPerMinute == 0 {
 		policy.AttemptsPerMinute = 30
 	}
+	if policy.ClearanceLifetime == 0 {
+		policy.ClearanceLifetime = 12 * time.Hour
+	}
+	if policy.ClearanceLifetime > pin.MaxPassLifetime {
+		return nil, errors.New("a clearance lasts at most pin.MaxPassLifetime")
+	}
 	i := &issuer{
 		Admission:  policy,
 		limiter:    newLimiter(policy.AttemptsPerMinute),
@@ -128,6 +154,12 @@ func newIssuer(policy Admission) (*issuer, error) {
 		checks:     make(chan struct{}, 32),
 		passes:     map[[32]byte]*passUse{},
 		passRoutes: map[string]int{},
+	}
+	if policy.Verify != nil && policy.ClearanceLifetime > 0 {
+		var err error
+		if i.clearer, err = pin.NewClearer(); err != nil {
+			return nil, err
+		}
 	}
 	for _, origin := range policy.Origins {
 		u, err := url.Parse(origin)
@@ -252,8 +284,8 @@ func (i *issuer) expire(now time.Time) {
 		u.expire(now)
 		if len(u.seen) == 0 && !now.Before(u.end) {
 			delete(i.passes, k)
-			if i.passRoutes[u.route]--; i.passRoutes[u.route] <= 0 {
-				delete(i.passRoutes, u.route)
+			if i.passRoutes[u.share]--; i.passRoutes[u.share] <= 0 {
+				delete(i.passRoutes, u.share)
 			}
 		}
 	}
@@ -267,21 +299,21 @@ func (u *passUse) expire(now time.Time) {
 	}
 }
 
-// usePass takes a request client signed at at with route's pass:
+// usePass takes a request client signed at at, counted in share:
 // http.StatusOK, or StatusUnauthorized for a replay, or
-// StatusTooManyRequests past the client's allowance, the route's share or
+// StatusTooManyRequests past the client's allowance, its share or
 // the table's, until the relay's periodic expiry frees room. i is under the
 // router's lock.
-func (i *issuer) usePass(route string, client []byte, at, now time.Time) int {
+func (i *issuer) usePass(share string, client []byte, at, now time.Time) int {
 	k := [32]byte(client)
 	u := i.passes[k]
 	if u == nil {
-		if len(i.passes) >= maxPassClients || i.passRoutes[route] >= maxPassClientsPerRoute {
+		if len(i.passes) >= maxPassClients || i.passRoutes[share] >= maxPassClientsPerRoute {
 			return http.StatusTooManyRequests
 		}
-		u = &passUse{route: route, seen: map[int64]time.Time{}}
+		u = &passUse{share: share, seen: map[int64]time.Time{}}
 		i.passes[k] = u
-		i.passRoutes[route]++
+		i.passRoutes[share]++
 	}
 	if _, replay := u.seen[at.UnixMilli()]; replay {
 		return http.StatusUnauthorized
@@ -334,7 +366,7 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	if req.Method == http.MethodOptions {
 		w.Header().Set("Access-Control-Allow-Methods", "POST")
-		w.Header().Set("Access-Control-Allow-Headers", "Vagus-Challenge, Content-Type")
+		w.Header().Set("Access-Control-Allow-Headers", "Vagus-Challenge, Content-Type, "+ClearanceKeyHeader)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -378,7 +410,15 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		now := time.Now()
+		// A route's pass counts against the route's share of the table, and
+		// a clearance, which any route at this relay takes, against its
+		// origin's.
+		share := "route " + id
 		p, at, err := pin.VerifyAdmission(body, id+r.suffix, now)
+		if err != nil && i.clearer != nil {
+			p, at, err = i.clearer.VerifyAdmission(body, id+r.suffix, origin, now)
+			share = "origin " + origin
+		}
 		if err != nil {
 			// The page reads the relay's Date to correct a skewed clock.
 			w.Header().Set("Access-Control-Expose-Headers", "Date")
@@ -386,7 +426,7 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		r.mu.Lock()
-		status := i.usePass(id, p.Client, at, now)
+		status := i.usePass(share, p.Client, at, now)
 		r.mu.Unlock()
 		if status != http.StatusOK {
 			if status == http.StatusTooManyRequests {
@@ -396,6 +436,16 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		passed = true
+	}
+	// A page that passes the challenge may ask for a clearance for its key.
+	var clearFor []byte
+	if h := req.Header.Get(ClearanceKeyHeader); h != "" && !passed && i.clearer != nil {
+		k, err := base64.StdEncoding.DecodeString(h)
+		if err != nil || len(k) != ed25519.PublicKeySize {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		clearFor = k
 	}
 	var token string
 	if i.Verify != nil && !passed {
@@ -449,9 +499,20 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	if status == http.StatusCreated {
 		// The route's statement comes with its ticket, so a page needn't
 		// fetch it first.
+		var exposed []string
 		if st := target.statement.Load(); st != nil {
 			w.Header().Set(StatementHeader, base64.StdEncoding.EncodeToString(*st))
-			w.Header().Set("Access-Control-Expose-Headers", StatementHeader)
+			exposed = append(exposed, StatementHeader)
+		}
+		if clearFor != nil {
+			now := time.Now()
+			if c, err := i.clearer.Seal(origin, clearFor, now, now.Add(i.ClearanceLifetime)); err == nil {
+				w.Header().Set(ClearanceHeader, base64.StdEncoding.EncodeToString(c))
+				exposed = append(exposed, ClearanceHeader)
+			}
+		}
+		if len(exposed) > 0 {
+			w.Header().Set("Access-Control-Expose-Headers", strings.Join(exposed, ", "))
 		}
 	}
 	w.WriteHeader(status)

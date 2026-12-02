@@ -10,6 +10,7 @@ package browser
 import (
 	"context"
 	"crypto/ecdh"
+	"crypto/ed25519"
 	"errors"
 	"net/url"
 	"strings"
@@ -89,8 +90,14 @@ type Options struct {
 	// SignAdmission signs with the pass's client key: with both, admission
 	// asks no challenge. A pass the relay refuses falls back to the
 	// challenge.
-	Pass               []byte
-	SignAdmission      func(message []byte) ([]byte, error)
+	Pass          []byte
+	SignAdmission func(message []byte) ([]byte, error)
+	// ClearanceKey is the page's Ed25519 public key: a relay that asks a
+	// challenge answers a passed one with a clearance for it, handed to
+	// OnClearance, which the page presents as Pass, signing with the key.
+	// OnClearance runs on a goroutine of its own, with a copy.
+	ClearanceKey       ed25519.PublicKey
+	OnClearance        func(clearance []byte)
 	Statement          []byte
 	CertificateHashes  [][32]byte
 	TrustRelayOperator bool
@@ -157,9 +164,15 @@ func Dial(ctx context.Context, url string, opts Options) (*Session, error) {
 	var ticket string
 	var admitted []byte
 	if opts.Admission {
-		var err error
-		if ticket, admitted, err = fetchTicket(ctx, opts, url); err != nil {
+		a, err := fetchTicket(ctx, opts, url)
+		if err != nil {
 			return nil, err
+		}
+		ticket, admitted = a.ticket, a.statement
+		// A clearance the challenge just brought spares the WebSocket's
+		// ticket a second challenge; it replaces a pass the relay refused.
+		if a.clearance != nil && opts.SignAdmission != nil {
+			opts.Pass = a.clearance
 		}
 	}
 	var noiseKey *ecdh.PublicKey
@@ -296,9 +309,11 @@ func dialWebSocket(ctx context.Context, rawURL string, opts Options, route strin
 	}
 	label := route
 	if opts.Admission {
-		if label, _, err = fetchTicket(ctx, opts, rawURL); err != nil {
+		a, err := fetchTicket(ctx, opts, rawURL)
+		if err != nil {
 			return nil, err
 		}
+		label = a.ticket
 	}
 	ws, err := openWebSocket(ctx, "wss://"+relay.Host+"/v1/sessions/"+label)
 	if err != nil {
@@ -312,20 +327,27 @@ func dialWebSocket(ctx context.Context, rawURL string, opts Options, route strin
 	return &Session{sess: s, done: s.Done()}, nil
 }
 
+// admission is what a ticket request brings: the ticket, and the route's
+// statement and a clearance when the relay sent them.
+type admission struct {
+	ticket               string
+	statement, clearance []byte
+}
+
 // fetchTicket asks the relay for an admission ticket to url's route through
-// client.mjs, with opts's pass if it has one, and returns it with the route's
-// statement if the relay sent it.
-func fetchTicket(ctx context.Context, opts Options, url string) (string, []byte, error) {
+// client.mjs, with opts's pass if it has one.
+func fetchTicket(ctx context.Context, opts Options, url string) (admission, error) {
 	fetch := js.Global().Get("vagusTicket")
 	if fetch.Type() != js.TypeFunction {
-		return "", nil, errNotInstalled
+		return admission{}, errNotInstalled
 	}
+	var a admission
 	controller := js.Global().Get("AbortController").New()
 	o := js.Global().Get("Object").New()
 	o.Set("signal", controller.Get("signal"))
 	if opts.Pass != nil {
 		if opts.SignAdmission == nil {
-			return "", nil, errors.New("browser: a Pass needs SignAdmission")
+			return admission{}, errors.New("browser: a Pass needs SignAdmission")
 		}
 		sign := asyncFunc(func(arg js.Value) (js.Value, error) {
 			msg := make([]byte, arg.Length())
@@ -340,20 +362,34 @@ func fetchTicket(ctx context.Context, opts Options, url string) (string, []byte,
 		o.Set("pass", bytesToJS(opts.Pass))
 		o.Set("signAdmission", sign)
 	}
+	if opts.ClearanceKey != nil {
+		o.Set("clearanceKey", bytesToJS(opts.ClearanceKey))
+		// client.mjs calls it before the ticket's promise settles.
+		on := js.FuncOf(func(_ js.Value, args []js.Value) any {
+			a.clearance = make([]byte, args[0].Length())
+			js.CopyBytesToGo(a.clearance, args[0])
+			if opts.OnClearance != nil {
+				go opts.OnClearance(append([]byte(nil), a.clearance...))
+			}
+			return nil
+		})
+		defer on.Release()
+		o.Set("onClearance", on)
+	}
 	select {
 	case r := <-observe(fetch.Invoke(opts.RelayURL, url, o)):
 		if r.err != nil {
-			return "", nil, r.err
+			return admission{}, r.err
 		}
-		var statement []byte
 		if st := r.value.Get("statement"); st.Type() == js.TypeObject {
-			statement = make([]byte, st.Length())
-			js.CopyBytesToGo(statement, st)
+			a.statement = make([]byte, st.Length())
+			js.CopyBytesToGo(a.statement, st)
 		}
-		return r.value.Get("ticket").String(), statement, nil
+		a.ticket = r.value.Get("ticket").String()
+		return a, nil
 	case <-ctx.Done():
 		controller.Call("abort")
-		return "", nil, ctx.Err()
+		return admission{}, ctx.Err()
 	}
 }
 

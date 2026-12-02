@@ -47,7 +47,8 @@ var (
 
 // Pass is a verified pass.
 type Pass struct {
-	// Route is the route's identity key, which signed the pass.
+	// Route is the route's identity key, which signed the pass. It is nil
+	// for a relay's clearance (Clearer), which no route signed.
 	Route ed25519.PublicKey
 	// Client is the client's key: it signs each request the pass is used
 	// in.
@@ -143,6 +144,13 @@ func SignAdmission(pass []byte, host string, at time.Time, sign func(message []b
 // AdmissionSkew of now. It returns the pass and the request's time, which a
 // relay remembers with the client key to refuse a replay.
 func VerifyAdmission(body []byte, host string, now time.Time) (Pass, time.Time, error) {
+	route, _, _ := strings.Cut(strings.ToLower(host), ".")
+	return verifyAdmission(body, host, now, func(b []byte) (Pass, error) { return VerifyPass(b, route, now) })
+}
+
+// verifyAdmission checks the body of a request for a ticket to host at now,
+// with credential checking what the request carries in its pass field.
+func verifyAdmission(body []byte, host string, now time.Time, credential func([]byte) (Pass, error)) (Pass, time.Time, error) {
 	if len(body) > MaxAdmission {
 		return Pass{}, time.Time{}, errMalformedPass
 	}
@@ -152,8 +160,7 @@ func VerifyAdmission(body []byte, host string, now time.Time) (Pass, time.Time, 
 	if err := decode(body, &m); err != nil || len(m.Signature) != ed25519.SignatureSize || m.At.Nanosecond()%int(time.Millisecond) != 0 {
 		return Pass{}, time.Time{}, errMalformedPass
 	}
-	route, _, _ := strings.Cut(strings.ToLower(host), ".")
-	p, err := VerifyPass(m.Pass, route, now)
+	p, err := credential(m.Pass)
 	if err != nil {
 		return Pass{}, time.Time{}, err
 	}
