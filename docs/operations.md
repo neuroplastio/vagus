@@ -1,6 +1,6 @@
 # Operations
 
-This guide covers deploying `vagus relay` on a public host, running `vagus connect` beside private backends, managing certificates and identities, and understanding runtime limits.
+This is the reference for running `vagus relay` and `vagus connect`: topology, containers, DNS, certificates, the CLI, framing modes, supervision and limits. For a step-by-step setup on a server of your own, start with [Self-hosting](self-hosting.md).
 
 ## Deployment topology
 
@@ -28,31 +28,43 @@ flowchart TB
 
 ## Docker Compose
 
-The [Dockerfile](../Dockerfile) builds a static binary on the build host and copies it into a distroless image running as UID/GID 65532. The [Compose example](../docker-compose.yaml) runs the relay by default. From a checkout, build and start it locally:
+Each release publishes a container image, `ghcr.io/neuroplastio/vagus`, for
+Linux amd64 and arm64, with build provenance. It is a static binary in a
+distroless image that runs as UID/GID 65532. Verify where an image came from
+with the GitHub CLI:
+
+```sh
+gh attestation verify oci://ghcr.io/neuroplastio/vagus:latest --repo neuroplastio/vagus
+```
+
+The [Compose example](../examples/compose/docker-compose.yaml) runs the relay
+by default. Run it from `examples/compose`:
 
 ```sh
 export RELAY_DOMAIN=relay.example.com
 export CONTROL_CERT=/absolute/path/to/control-fullchain.pem
 export CONTROL_KEY=/absolute/path/to/control.key
-docker compose build relay
-docker compose up -d --no-build --pull never relay
+docker compose up -d relay
 ```
 
-Issue the control certificate for the DNS name connectors dial. Grant the container UID read access to each mounted key (taking user namespace mappings into account for rootless engines). Mount the individual files read-only. Generate development credentials on the host with `vagus bootstrap`. Its localhost certificate is for local testing. The distroless runtime runs the relay and connector directly.
+Compose pulls the published image. Set `VAGUS_IMAGE` to pin a version, or run
+`docker compose build` to build the image from your checkout with the
+[Dockerfile](../Dockerfile).
 
-The example maps host UDP 443 to container UDP 19452 for clients, and host UDP 19451 to container UDP 19451 for connectors. Override `PUBLIC_PORT` and `CONTROL_PORT` if needed. For [browser admission](admission.md), set `ADMISSION_ORIGINS` and uncomment the HTTPS port mapping in the same file. A home relay behind NAT needs port forwarding and wildcard DNS. A home connector needs outbound UDP only.
+Issue the control certificate for the DNS name connectors dial. Grant the container UID read access to each mounted key (taking user namespace mappings into account for rootless engines). Mount the individual files read-only. For local testing, `vagus bootstrap` makes a localhost certificate.
 
-To run the optional connector on the backend host, place its service on the same Compose network as the app, or set `BACKEND_ADDRESS` to a routable UDP address. The app must listen on that interface. The example uses the system trust store for the relay control certificate. For a private CA, mount the CA file and add `-ca=/path/to/ca.pem` to the connector command. Explicitly selecting the connector starts just that service.
+The example maps host UDP 443 to container UDP 19452 for clients, and host UDP 19451 to container UDP 19451 for connectors. Override `PUBLIC_PORT` and `CONTROL_PORT` if needed. For [browser admission](admission.md), set `ADMISSION_ORIGINS` and uncomment the HTTPS port mapping in the same file. A relay behind NAT needs port forwarding and wildcard DNS. A connector needs outbound UDP only.
+
+To run the optional connector on the backend host, place its service on the same Compose network as the app, or set `BACKEND_ADDRESS` to a routable UDP address. The app must listen on that interface. The example uses the system trust store for the relay control certificate. For a private CA, mount the CA file and add `-ca=/path/to/ca.pem` to the connector command. Selecting the connector starts just that service:
 
 ```sh
 export CONTROL_ADDRESS=control.relay.example.com:19451
 export BACKEND_ADDRESS=app:4443
 export ENDPOINT_KEY=/absolute/path/to/endpoint.pem
-docker compose build connector
-docker compose up -d --no-build --pull never connector
+docker compose up -d connector
 ```
 
-Compose tags local image builds as `vagus:local`. The release workflow publishes the Linux amd64 executable through the signed `vagus/dev` channel on `pkg.neuroplast.io`. Host deployments install a specific commit from that channel with the organization's pinned release signing key. The server container only needs its control key and certificate. The private application TLS key stays with the backend.
+The relay container needs only its control key and certificate. The application TLS key stays with the backend.
 
 [Browser route admission](admission.md) adds relay-configured origin checks, temporary hostnames, source limits and optional Turnstile verification.
 
@@ -149,50 +161,10 @@ Select the tunnel mode on `vagus connect` with `-mode`:
 - **Single active connector per route ID:** The relay rejects a second concurrent connection claiming an already-admitted route ID. Wait for a stale connection to close (the outer link sends QUIC keepalives every 10 seconds) or stop the old connector before starting a replacement with the same identity.
 - **Graceful shutdown:** Sending `SIGINT` or `SIGTERM` cancels the root context, closes sockets cleanly, and closes active control links with `"relay stopped"`.
 
-### Example systemd units
+### systemd units
 
-Relay unit (`/etc/systemd/system/vagus-relay.service`):
-
-```ini
-[Unit]
-Description=vagus QUIC relay
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-ExecStart=/usr/local/bin/vagus relay \
-  -public 0.0.0.0:443 \
-  -control 0.0.0.0:19451 \
-  -domain relay.example.com \
-  -cert /etc/vagus/control.pem \
-  -key /etc/vagus/control.key
-Restart=on-failure
-RestartSec=2s
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-
-[Install]
-WantedBy=multi-user.target
-```
-
-Connector unit (`/etc/systemd/system/vagus-connect.service`):
-
-```ini
-[Unit]
-Description=vagus backend connector
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-ExecStart=/usr/local/bin/vagus connect \
-  -relay control.relay.example.com:19451 \
-  -identity /etc/vagus/endpoint.pem \
-  -backend 127.0.0.1:4443
-Restart=always
-RestartSec=2s
-
-[Install]
-WantedBy=multi-user.target
-```
+[Self-hosting](self-hosting.md#5-run-the-relay) has units for the relay and
+the connector that run each as an unprivileged dynamic user.
 
 ## Built-in limits and operational constraints
 

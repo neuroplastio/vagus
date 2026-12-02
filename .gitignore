@@ -1,4 +1,5 @@
 /vagus
+/quic-echo
 *.pem
 *.key
 /build/browser/

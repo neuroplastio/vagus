@@ -4,12 +4,12 @@ Use protected mode when the relay should issue routes only to pages on an operat
 
 ## Run the relay
 
-In [docker-compose.yaml](../docker-compose.yaml), uncomment the HTTPS port mapping under `relay.ports`. Set `ADMISSION_ORIGINS` to enable ticket-only routing, then start the relay.
+In the [Compose example](../examples/compose/docker-compose.yaml), uncomment the HTTPS port mapping under `relay.ports`. Set `ADMISSION_ORIGINS` to enable ticket-only routing, then start the relay.
 
 ```sh
 export RELAY_DOMAIN=relay.example.com
 export ADMISSION_ORIGINS=https://app.example.com,https://admin.example.com
-docker compose up -d --build relay
+docker compose up -d relay
 ```
 
 Set `CONTROL_CERT` and `CONTROL_KEY` as described in the [operations guide](operations.md#docker-compose). The relay presents this certificate on the HTTPS admission listener as well as the connector control listener. For example, use `control.relay.example.com` for both. Browsers must trust the admission HTTPS certificate through normal PKI. Expose TCP 443 to browsers alongside the public UDP port. Forward both directly to the same relay instance and preserve the client source IP. The relay uses the socket peer address and ignores forwarded IP headers. A CDN terminating admission HTTPS or different IPv4/IPv6 paths can break IP binding.

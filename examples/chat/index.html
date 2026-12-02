@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>vagus chat</title>
+<style>
+  :root { color-scheme: light dark; font: 15px/1.45 system-ui, sans-serif; }
+  body { max-width: 40rem; margin: 2rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.25rem; margin: 0 0 .25rem; }
+  #status { margin: 0 0 1rem; opacity: .75; font-size: .9rem; word-break: break-all; }
+  #log { list-style: none; margin: 0 0 1rem; padding: .5rem .75rem; min-height: 12rem;
+         max-height: 60vh; overflow-y: auto; border: 1px solid #8884; border-radius: 6px; }
+  #log li.note { opacity: .6; }
+  form { display: flex; gap: .5rem; }
+  input { flex: 1; font: inherit; padding: .4rem .5rem; }
+  #who { flex: 0 0 8rem; }
+  button { font: inherit; padding: .4rem .9rem; }
+</style>
+</head>
+<body>
+<h1>vagus chat</h1>
+<p id="status">Connecting…</p>
+<ul id="log"></ul>
+<form id="say">
+  <input id="who" placeholder="name" maxlength="24" autocomplete="off">
+  <input id="text" placeholder="message" maxlength="900" autocomplete="off" disabled>
+  <button disabled>Send</button>
+</form>
+<script type="module">
+import { dial } from "./client.mjs";
+
+const status = document.getElementById("status");
+const log = document.getElementById("log");
+const form = document.getElementById("say");
+const who = document.getElementById("who");
+const text = document.getElementById("text");
+const send = form.querySelector("button");
+
+function show(line) {
+  const li = document.createElement("li");
+  li.textContent = line;
+  if (line.startsWith("* ")) li.className = "note";
+  log.append(li);
+  log.scrollTop = log.scrollHeight;
+}
+
+function hexBytes(hex) {
+  return Uint8Array.from(hex.match(/../g), b => parseInt(b, 16));
+}
+
+try {
+  const config = await (await fetch("./config.json")).json();
+  // The relay forwards this session without reading it: the pinned hash is
+  // the room's own certificate, which the relay never holds.
+  const session = await dial(config.url, { certificateHashes: config.hashes.map(hexBytes) });
+  status.textContent = "Connected to " + config.url + " through the relay.";
+  const stream = await session.createBidirectionalStream();
+  const writer = stream.writable.getWriter();
+  const encoder = new TextEncoder();
+
+  form.addEventListener("submit", event => {
+    event.preventDefault();
+    const line = text.value.trim();
+    if (!line) return;
+    writer.write(encoder.encode((who.value.trim() || "anon") + ": " + line + "\n"));
+    text.value = "";
+  });
+  text.disabled = send.disabled = false;
+  text.focus();
+
+  const lines = stream.readable.pipeThrough(new TextDecoderStream());
+  let rest = "";
+  for await (const chunk of lines) {
+    const parts = (rest + chunk).split("\n");
+    rest = parts.pop();
+    parts.forEach(show);
+  }
+  status.textContent = "The room closed.";
+} catch (err) {
+  status.textContent = "Could not connect: " + err.message;
+}
+text.disabled = send.disabled = true;
+</script>
+</body>
+</html>

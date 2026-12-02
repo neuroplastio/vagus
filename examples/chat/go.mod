@@ -1,0 +1,23 @@
+module neuroplast.io/vagus/examples/chat
+
+go 1.26.0
+
+require (
+	github.com/quic-go/quic-go v0.59.0
+	github.com/quic-go/webtransport-go v0.10.0
+	neuroplast.io/vagus/pkg/endpoint v0.0.0
+)
+
+require (
+	github.com/dunglas/httpsfv v1.1.0 // indirect
+	github.com/philhofer/fwd v1.2.0 // indirect
+	github.com/quic-go/qpack v0.6.0 // indirect
+	github.com/tinylib/msgp v1.6.5 // indirect
+	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/text v0.44.0 // indirect
+)
+
+// The example builds against this checkout's connector.
+replace neuroplast.io/vagus/pkg/endpoint => ../../pkg/endpoint

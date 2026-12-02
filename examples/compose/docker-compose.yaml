@@ -1,6 +1,9 @@
+# The relay, and optionally a connector, as containers. Run from this
+# directory; see docs/operations.md#docker-compose. Compose pulls the
+# published image, or builds it from the repository when it can't.
 x-runtime: &runtime
-  image: ${VAGUS_IMAGE:-vagus:local}
-  build: .
+  image: ${VAGUS_IMAGE:-ghcr.io/neuroplastio/vagus:latest}
+  build: ../..
   restart: unless-stopped
   read_only: true
   cap_drop: [ALL]
