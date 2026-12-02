@@ -5,8 +5,8 @@ go 1.26.0
 require (
 	github.com/quic-go/quic-go v0.59.0
 	github.com/quic-go/webtransport-go v0.10.0
-	neuroplast.io/vagus/pkg/connector v0.0.0-20261202122948-6a354a4473f3
-	neuroplast.io/vagus/pkg/pin v0.0.0-20261202133324-36eb3b14b84d
+	neuroplast.io/vagus/pkg/connector v0.0.0-20261202140618-1315c9e97794
+	neuroplast.io/vagus/pkg/pin v0.0.0-20261202140618-1315c9e97794
 )
 
 require (
@@ -19,7 +19,7 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
 	neuroplast.io/vagus/pkg/noise v0.0.0-20261202135405-a92d4fc19399 // indirect
-	neuroplast.io/vagus/pkg/session v0.0.0-20261202135405-a92d4fc19399 // indirect
+	neuroplast.io/vagus/pkg/session v0.0.0-20261202140618-1315c9e97794 // indirect
 )
 
 // The example builds against this checkout's connector.

@@ -6,10 +6,10 @@ require (
 	github.com/coder/websocket v1.8.15
 	github.com/quic-go/quic-go v0.59.0
 	golang.org/x/crypto v0.59.0
-	neuroplast.io/vagus/pkg/connector v0.0.0-20261202122948-6a354a4473f3
+	neuroplast.io/vagus/pkg/connector v0.0.0-20261202140618-1315c9e97794
 	neuroplast.io/vagus/pkg/handoff v0.0.0-20261202092555-0d0be2a1c384
-	neuroplast.io/vagus/pkg/pin v0.0.0-20261202133324-36eb3b14b84d
-	neuroplast.io/vagus/pkg/session v0.0.0-20261202135405-a92d4fc19399
+	neuroplast.io/vagus/pkg/pin v0.0.0-20261202140618-1315c9e97794
+	neuroplast.io/vagus/pkg/session v0.0.0-20261202140618-1315c9e97794
 )
 
 require (

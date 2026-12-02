@@ -3,8 +3,8 @@ module neuroplast.io/vagus/pkg/browser
 go 1.26.0
 
 require (
-	neuroplast.io/vagus/pkg/pin v0.0.0-20261202133324-36eb3b14b84d
-	neuroplast.io/vagus/pkg/session v0.0.0-20261202135405-a92d4fc19399
+	neuroplast.io/vagus/pkg/pin v0.0.0-20261202140618-1315c9e97794
+	neuroplast.io/vagus/pkg/session v0.0.0-20261202140618-1315c9e97794
 )
 
 require (
