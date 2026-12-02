@@ -13,8 +13,8 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
-	"neuroplast.io/vagus/pkg/endpoint"
-	"neuroplast.io/vagus/pkg/endpoint/protocol"
+	"neuroplast.io/vagus/pkg/connector"
+	"neuroplast.io/vagus/pkg/connector/protocol"
 	"neuroplast.io/vagus/pkg/pin"
 	"neuroplast.io/vagus/pkg/relay"
 )
@@ -41,16 +41,16 @@ func TestStatementsAndHeldRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg := &tls.Config{ServerName: "control.test", RootCAs: relayRoots}
-	if _, err := endpoint.Probe(ctx, control.LocalAddr().String(), cfg); err != nil {
+	if _, err := connector.Probe(ctx, control.LocalAddr().String(), cfg); err != nil {
 		t.Fatalf("probe: %v", err)
 	}
-	e, err := endpoint.Dial(ctx, control.LocalAddr().String(), cfg, key, endpoint.ModeStream)
+	e, err := connector.Dial(ctx, control.LocalAddr().String(), cfg, key, connector.ModeStream)
 	if err != nil {
 		t.Fatal(err)
 	}
 	client := http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{ServerName: "control.test", RootCAs: relayRoots}}}
 	defer client.CloseIdleConnections()
-	route := endpoint.RouteID(pub)
+	route := connector.RouteID(pub)
 	get := func() (int, string) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+ln.Addr().String()+relay.StatementPath+route, nil)
@@ -90,16 +90,16 @@ func TestStatementsAndHeldRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.Publish(ctx, foreign); !errors.Is(err, endpoint.ErrStatementRefused) {
+	if err := e.Publish(ctx, foreign); !errors.Is(err, connector.ErrStatementRefused) {
 		t.Fatalf("another key's statement: %v", err)
 	}
-	if err := e.Publish(ctx, make([]byte, endpoint.MaxStatement+1)); err == nil {
+	if err := e.Publish(ctx, make([]byte, connector.MaxStatement+1)); err == nil {
 		t.Fatal("oversize statement published")
 	}
 	// A newer link proving the same key takes the route over. The older
 	// link is told why, and the route keeps its statement throughout.
 	_, served := get()
-	newer, err := endpoint.Dial(ctx, control.LocalAddr().String(), cfg, key, endpoint.ModeStream)
+	newer, err := connector.Dial(ctx, control.LocalAddr().String(), cfg, key, connector.ModeStream)
 	if err != nil {
 		t.Fatalf("a newer link: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestStatementsAndHeldRoutes(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("the older link kept the route")
 	}
-	if !errors.Is(e.Err(), endpoint.ErrReplaced) {
+	if !errors.Is(e.Err(), connector.ErrReplaced) {
 		t.Fatalf("the older link ended with %v", e.Err())
 	}
 	// The older link's cleanup must leave the newer one's route alone.

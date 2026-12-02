@@ -12,7 +12,7 @@ A browser reaching a tailnet must tunnel through DERP's WebSocket relay, stackin
 Components:
 
 - **Relay (`vagus relay`, `pkg/relay`):** Routes QUIC v1 and v2 datagrams by server name without decrypting them, serves certificate-pinning statements, and optionally serves browser admission and native handoff over HTTPS.
-- **Connector (`vagus connect`, `pkg/endpoint`):** Runs beside your service or embeds inside a Go process. It dials the relay over an outbound control link, proves ownership of its route ID, and forwards client datagrams to a fixed local UDP backend address.
+- **Connector (`vagus connect`, `pkg/connector`):** Runs beside your service or embeds inside a Go process. It dials the relay over an outbound control link, proves ownership of its route ID, and forwards client datagrams to a fixed local UDP backend address.
 - **Browser client (`pkg/browser`, `pkg/browser/web`):** Opens WebTransport sessions from JavaScript, TypeScript, or TinyGo Wasm and pins the service's certificate against the route ID.
 - **Native handoff (`vagus handoff`, `pkg/handoff`):** Seals a peer's tailnet route or connection credential into a 5-minute invitation URL over HTTPS.
 
@@ -115,7 +115,7 @@ For an established client route, the relay forwards a packet in about 220 ns on 
 | Path | Description |
 | --- | --- |
 | [`cmd/vagus`](docs/operations.md#cli-reference) | CLI with `relay`, `connect`, `keygen`, `bootstrap`, and `handoff` subcommands |
-| [`pkg/endpoint`](docs/go-integration.md) | Embedded connector package (module `neuroplast.io/vagus/pkg/endpoint`) |
+| [`pkg/connector`](docs/go-integration.md) | Embedded connector package (module `neuroplast.io/vagus/pkg/connector`) |
 | [`pkg/relay`](docs/go-integration.md#pkgrelay) | Embedded relay package (module `neuroplast.io/vagus`) |
 | [`pkg/browser`](docs/browser.md) | Browser client for TinyGo and Go Wasm (module `neuroplast.io/vagus/pkg/browser`) |
 | [`pkg/browser/web`](docs/browser.md#javascript-and-typescript) | Browser client ES module (`client.mjs`) and TypeScript declarations (`client.d.mts`) |

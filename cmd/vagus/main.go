@@ -19,7 +19,7 @@ import (
 	"time"
 
 	"neuroplast.io/vagus/internal/credentials"
-	"neuroplast.io/vagus/pkg/endpoint"
+	"neuroplast.io/vagus/pkg/connector"
 	"neuroplast.io/vagus/pkg/relay"
 )
 
@@ -28,7 +28,7 @@ func main() {
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil && ctx.Err() == nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, err)
-		if errors.Is(err, endpoint.ErrReplaced) {
+		if errors.Is(err, connector.ErrReplaced) {
 			// A supervisor that restarted on this would take the route back
 			// from the other connector, and it back again.
 			os.Exit(3)
@@ -59,7 +59,7 @@ func run(ctx context.Context, args []string) error {
 
 func keygen(args []string) error {
 	f := flag.NewFlagSet("keygen", flag.ContinueOnError)
-	path := f.String("out", "", "new endpoint identity file (PKCS#8 PEM)")
+	path := f.String("out", "", "new identity key file (PKCS#8 PEM)")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
@@ -70,14 +70,14 @@ func keygen(args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(endpoint.RouteID(pub))
+	fmt.Println(connector.RouteID(pub))
 	return nil
 }
 
 func runRelay(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("relay", flag.ContinueOnError)
 	public := f.String("public", "127.0.0.1:19452", "client UDP listen address")
-	control := f.String("control", "127.0.0.1:19451", "endpoint UDP listen address")
+	control := f.String("control", "127.0.0.1:19451", "connector control UDP listen address")
 	domain := f.String("domain", "", "routing DNS suffix without a port")
 	certFile := f.String("cert", "", "control TLS certificate PEM")
 	keyFile := f.String("key", "", "control TLS private key PEM")
@@ -155,10 +155,10 @@ func runRelay(ctx context.Context, args []string) error {
 func connect(ctx context.Context, args []string) error {
 	f := flag.NewFlagSet("connect", flag.ContinueOnError)
 	control := f.String("relay", "", "relay control hostname:port")
-	path := f.String("identity", "", "endpoint identity PEM from keygen")
+	path := f.String("identity", "", "identity key PEM from keygen")
 	target := f.String("backend", "", "local QUIC service UDP address")
 	ca := f.String("ca", "", "PEM root certificate for a private relay")
-	mode := f.String("mode", endpoint.ModeStream, "stream or datagram")
+	mode := f.String("mode", connector.ModeStream, "stream or datagram")
 	leaves := f.String("leaf-dir", "", "keep the route's pinned TLS leaves here (cert.pem, key.pem for the backend) and publish their statement")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -198,12 +198,12 @@ func connect(ctx context.Context, args []string) error {
 	}
 	dial, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	ep, err := endpoint.Dial(dial, *control, cfg, signer, *mode)
+	ep, err := connector.Dial(dial, *control, cfg, signer, *mode)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = ep.Close() }()
-	fmt.Fprintln(os.Stderr, "admitted", endpoint.RouteID(signer.Public().(ed25519.PublicKey)))
+	fmt.Fprintln(os.Stderr, "admitted", connector.RouteID(signer.Public().(ed25519.PublicKey)))
 	if dir == nil {
 		return ep.ForwardUDP(ctx, addr)
 	}
@@ -215,7 +215,7 @@ func connect(ctx context.Context, args []string) error {
 		}
 	}()
 	err = ep.ForwardUDP(ctx, addr)
-	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) && !errors.Is(ep.Err(), endpoint.ErrReplaced) {
+	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) && !errors.Is(ep.Err(), connector.ErrReplaced) {
 		return cause
 	}
 	return err
@@ -234,6 +234,6 @@ func bootstrap(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Println(endpoint.RouteID(key))
+	fmt.Println(connector.RouteID(key))
 	return nil
 }

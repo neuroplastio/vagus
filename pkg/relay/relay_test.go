@@ -18,7 +18,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
-	"neuroplast.io/vagus/pkg/endpoint"
+	"neuroplast.io/vagus/pkg/connector"
 	"neuroplast.io/vagus/pkg/relay"
 )
 
@@ -56,7 +56,7 @@ func socket(t *testing.T) *net.UDPConn {
 // request. Both clients remain connected to exercise return-route separation.
 func TestQUICRoundTrip(t *testing.T) {
 	for _, version := range []quic.Version{quic.Version1, quic.Version2} {
-		for _, mode := range []string{endpoint.ModeStream, endpoint.ModeDatagram} {
+		for _, mode := range []string{connector.ModeStream, connector.ModeDatagram} {
 			t.Run(version.String()+"/"+mode, func(t *testing.T) { testQUICRoundTrip(t, version, mode, false) })
 		}
 	}
@@ -64,7 +64,7 @@ func TestQUICRoundTrip(t *testing.T) {
 
 func TestAdmittedQUICRoundTrip(t *testing.T) {
 	for _, v := range []quic.Version{quic.Version1, quic.Version2} {
-		t.Run(v.String(), func(t *testing.T) { testQUICRoundTrip(t, v, endpoint.ModeStream, true) })
+		t.Run(v.String(), func(t *testing.T) { testQUICRoundTrip(t, v, connector.ModeStream, true) })
 	}
 }
 
@@ -78,7 +78,7 @@ func testQUICRoundTrip(t *testing.T, version quic.Version, mode string, protecte
 	if err != nil {
 		t.Fatal(err)
 	}
-	name := endpoint.RouteID(pub) + ".relay.test"
+	name := connector.RouteID(pub) + ".relay.test"
 	certName := name
 	alpn := "test-echo"
 	if protected {
@@ -137,7 +137,7 @@ func testQUICRoundTrip(t *testing.T, version quic.Version, mode string, protecte
 	}
 	httpClient := http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{ServerName: "control.test", RootCAs: relayRoots}}}
 	defer httpClient.CloseIdleConnections()
-	endpoint, err := endpoint.Dial(ctx, control.LocalAddr().String(), &tls.Config{ServerName: "control.test", RootCAs: relayRoots}, key, mode)
+	endpoint, err := connector.Dial(ctx, control.LocalAddr().String(), &tls.Config{ServerName: "control.test", RootCAs: relayRoots}, key, mode)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +232,7 @@ func testQUICRoundTrip(t *testing.T, version quic.Version, mode string, protecte
 }
 
 func TestEmptyUDPDatagramOnActiveRoute(t *testing.T) {
-	for _, mode := range []string{endpoint.ModeStream, endpoint.ModeDatagram} {
+	for _, mode := range []string{connector.ModeStream, connector.ModeDatagram} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -243,7 +243,7 @@ func TestEmptyUDPDatagramOnActiveRoute(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			name := endpoint.RouteID(pub) + ".relay.test"
+			name := connector.RouteID(pub) + ".relay.test"
 			appCert, appRoots := certificate(t, name)
 			server, err := quic.Listen(backend, &tls.Config{Certificates: []tls.Certificate{appCert}, NextProtos: []string{"test-echo"}}, nil)
 			if err != nil {
@@ -270,7 +270,7 @@ func TestEmptyUDPDatagramOnActiveRoute(t *testing.T) {
 			}()
 			relayDone := make(chan error, 1)
 			go func() { relayDone <- relay.Serve(ctx, public, control, "relay.test", relayCert) }()
-			ep, err := endpoint.Dial(ctx, control.LocalAddr().String(), &tls.Config{ServerName: "control.test", RootCAs: relayRoots}, key, mode)
+			ep, err := connector.Dial(ctx, control.LocalAddr().String(), &tls.Config{ServerName: "control.test", RootCAs: relayRoots}, key, mode)
 			if err != nil {
 				t.Fatal(err)
 			}

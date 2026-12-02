@@ -1,4 +1,4 @@
-module neuroplast.io/vagus/pkg/endpoint
+module neuroplast.io/vagus/pkg/connector
 
 go 1.26.0
 

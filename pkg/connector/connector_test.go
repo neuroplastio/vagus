@@ -1,11 +1,11 @@
-package endpoint_test
+package connector_test
 
 import (
 	"crypto/ed25519"
 	"net"
 	"testing"
 
-	"neuroplast.io/vagus/pkg/endpoint"
+	"neuroplast.io/vagus/pkg/connector"
 )
 
 // The hostname is part of the on-wire contract and survives software upgrades.
@@ -16,14 +16,14 @@ func TestRouteID(t *testing.T) {
 		key[i] = byte(i)
 	}
 	const want = "mmg42klgyqzwneiskrelxms3j72bfje4omw3fsflyg4fqg6xcdoq"
-	if got := endpoint.RouteID(key); got != want {
+	if got := connector.RouteID(key); got != want {
 		t.Errorf("RouteID = %q, want %q", got, want)
 	}
 }
 
 func TestForwardUDPRejectsInvalidBackends(t *testing.T) {
 	t.Parallel()
-	var ep endpoint.Endpoint
+	var ep connector.Conn
 	resolvedEmpty, err := net.ResolveUDPAddr("udp", ":4443")
 	if err != nil {
 		t.Fatal(err)

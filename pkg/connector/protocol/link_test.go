@@ -15,7 +15,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
-	"neuroplast.io/vagus/pkg/endpoint/protocol"
+	"neuroplast.io/vagus/pkg/connector/protocol"
 )
 
 func testCert(t *testing.T) (tls.Certificate, *x509.CertPool) {

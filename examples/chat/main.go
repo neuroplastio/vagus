@@ -3,7 +3,7 @@
 //
 // One process does everything a service behind a relay does:
 //
-//   - it embeds the connector (pkg/endpoint) and claims its name on the relay;
+//   - it embeds the connector (pkg/connector) and claims its name on the relay;
 //   - it serves WebTransport on a loopback UDP port the connector forwards to,
 //     with short-lived leaves its route's key signs (pkg/pin/pintls), which
 //     the relay never holds;
@@ -41,7 +41,7 @@ import (
 
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/webtransport-go"
-	"neuroplast.io/vagus/pkg/endpoint"
+	"neuroplast.io/vagus/pkg/connector"
 	"neuroplast.io/vagus/pkg/pin/pintls"
 )
 
@@ -60,7 +60,7 @@ func main() {
 func run(ctx context.Context) error {
 	relayAddr := flag.String("relay", "localhost:19451", "the relay's control address")
 	ca := flag.String("ca", "", "the relay's CA certificate (PEM); system roots when empty")
-	identity := flag.String("identity", "", "the endpoint's identity, from vagus keygen or vagus bootstrap")
+	identity := flag.String("identity", "", "the connector's identity key, from vagus keygen or vagus bootstrap")
 	domain := flag.String("domain", "relay.test", "the relay's routing domain")
 	publicPort := flag.Int("public-port", 19452, "the relay's public UDP port, as clients dial it")
 	listen := flag.String("http", "localhost:8080", "where to serve the page (TCP)")
@@ -77,7 +77,7 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	id := endpoint.RouteID(signer.Public().(ed25519.PublicKey))
+	id := connector.RouteID(signer.Public().(ed25519.PublicKey))
 	name := id + "." + *domain
 
 	// The service's own leaves, signed by the route's key. A browser accepts
@@ -113,7 +113,7 @@ func run(ctx context.Context) error {
 		}
 	}
 	dial, cancel := context.WithTimeout(ctx, 15*time.Second)
-	ep, err := endpoint.Dial(dial, *relayAddr, relayTLS, signer, endpoint.ModeStream)
+	ep, err := connector.Dial(dial, *relayAddr, relayTLS, signer, connector.ModeStream)
 	cancel()
 	if err != nil {
 		return fmt.Errorf("relay: %w", err)

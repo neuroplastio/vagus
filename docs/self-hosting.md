@@ -285,7 +285,7 @@ The relay stores no persistent state required by services or clients. If the hos
 
 - Reinstall the binary from `pkg.neuroplast.io`, obtain a new TLS certificate from your CA, and restore any Turnstile secret from your secret store.
 - In-memory routes, statements, admission tickets, and pending native handoff invitations are lost when the process stops. Connectors reconnect using their existing identity keys, reclaim the same route IDs, and republish their statements. Hostnames, pins, and client pairings remain valid.
-- Active relayed connections drop during the outage. Supervised `vagus connect` units retry automatically, and embedded Go connectors redial when `Endpoint.Done` closes.
+- Active relayed connections drop during the outage. Supervised `vagus connect` units retry automatically, and embedded Go connectors redial when `Conn.Done` closes.
 - Pending native handoff invitations must be reissued. Direct peer connections already established outside the relay continue unaffected.
 
 To minimize downtime, use an unattended launch script with a reassignable static IP (see [AWS Lightsail](#aws-lightsail)) and run a second relay site under its own domain (see [One name per relay](#one-name-per-relay)).

@@ -1,4 +1,4 @@
-package endpoint_test
+package connector_test
 
 import (
 	"context"
@@ -14,8 +14,8 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
-	"neuroplast.io/vagus/pkg/endpoint"
-	"neuroplast.io/vagus/pkg/endpoint/protocol"
+	"neuroplast.io/vagus/pkg/connector"
+	"neuroplast.io/vagus/pkg/connector/protocol"
 )
 
 func benchCert(b *testing.B) (tls.Certificate, *x509.CertPool) {
@@ -46,7 +46,7 @@ func benchCert(b *testing.B) (tls.Certificate, *x509.CertPool) {
 }
 
 func BenchmarkForwardUDP(b *testing.B) {
-	for _, mode := range []string{endpoint.ModeStream, endpoint.ModeDatagram} {
+	for _, mode := range []string{connector.ModeStream, connector.ModeDatagram} {
 		b.Run(mode, func(b *testing.B) {
 			ctx, cancel := context.WithCancel(b.Context())
 			defer cancel()
@@ -105,7 +105,7 @@ func BenchmarkForwardUDP(b *testing.B) {
 				errCh <- nil
 			}()
 
-			ep, err := endpoint.Dial(ctx, ln.Addr().String(), &tls.Config{ServerName: "control.test", RootCAs: roots}, priv, mode)
+			ep, err := connector.Dial(ctx, ln.Addr().String(), &tls.Config{ServerName: "control.test", RootCAs: roots}, priv, mode)
 			if err != nil {
 				b.Fatal(err)
 			}

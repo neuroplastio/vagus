@@ -11,7 +11,7 @@ This guide covers verifying a repository checkout, generating local credentials 
 
 ## Prerequisites
 
-- **Go 1.27.4** or newer for the CLI and relay. The library modules (`pkg/endpoint`, `pkg/pin`, `pkg/handoff`, `pkg/browser`) require Go 1.26.
+- **Go 1.27.4** or newer for the CLI and relay. The library modules (`pkg/connector`, `pkg/pin`, `pkg/handoff`, `pkg/browser`) require Go 1.26.
 - **TinyGo 0.44.0** and **Node 22.23.3** for building the Wasm browser example and running the JavaScript bridge tests. These, `golangci-lint` and `msgp` are pinned in `mise.toml`.
 
 ## Build and test
@@ -26,8 +26,8 @@ mise exec -- make check build
 With the required tools on `PATH`, you can run individual targets:
 
 - `make build`: compiles the `./vagus` CLI binary.
-- `make test`: runs race-enabled Go tests in every module (root, `pkg/endpoint`, `pkg/handoff`, `pkg/pin`), `pkg/pin`'s tests under TinyGo, `go vet` on `examples/chat`, and `node --test pkg/browser/web/client.test.mjs`.
-- `make lint`: runs `golangci-lint` across the root, `pkg/endpoint`, `pkg/handoff`, `pkg/pin`, `examples/chat` and `pkg/browser` (`GOOS=js GOARCH=wasm`).
+- `make test`: runs race-enabled Go tests in every module (root, `pkg/connector`, `pkg/handoff`, `pkg/pin`), `pkg/pin`'s tests under TinyGo, `go vet` on `examples/chat`, and `node --test pkg/browser/web/client.test.mjs`.
+- `make lint`: runs `golangci-lint` across the root, `pkg/connector`, `pkg/handoff`, `pkg/pin`, `examples/chat` and `pkg/browser` (`GOOS=js GOARCH=wasm`).
 - `make browser-example`: compiles the TinyGo Wasm echo app and copies `index.html`, `client.mjs`, and `wasm_exec.js` into `build/browser` (override with `BROWSER_OUT=...`).
 - `make check`: runs `test`, `lint`, and `browser-example`.
 
@@ -35,7 +35,7 @@ If `mise` prompts about an unfamiliar checkout, review `mise.toml` before trusti
 
 `TestQUICRoundTrip` in `pkg/relay` exercises the stack on ephemeral loopback UDP ports:
 
-- Starts a relay (`relay.Serve`), a connector (`endpoint.Dial` and `ForwardUDP`), and a QUIC echo service with its own self-signed certificate.
+- Starts a relay (`relay.Serve`), a connector (`connector.Dial` and `ForwardUDP`), and a QUIC echo service with its own self-signed certificate.
 - Connects two QUIC clients of the same version through the relay's public UDP socket, verifying that each client authenticates the service's certificate and receives only its own echoed response.
 - Runs both framing modes (`stream` and `datagram`) with QUIC v1-only peers and again with QUIC v2-only peers.
 

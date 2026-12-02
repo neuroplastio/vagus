@@ -11,7 +11,7 @@ Per-packet CPU and allocation costs for the relay and connector, measured with t
 
 ## Test environment
 
-- Command: `go test -run='^$' -bench=. -benchmem -count=10` in `pkg/relay`, `pkg/endpoint`, and `pkg/endpoint/protocol` (`make bench` runs them once).
+- Command: `go test -run='^$' -bench=. -benchmem -count=10` in `pkg/relay`, `pkg/connector`, and `pkg/connector/protocol` (`make bench` runs them once).
 - Environment: Go 1.27.4, `linux/amd64`, AMD Ryzen 5 5600X (6 cores, 12 threads).
 - Because the host was shared during measurement, each number below is the fastest of 10 runs (closest to code-only cost). Medians ran up to twice as long. Treat these numbers as orders of magnitude and use `benchstat` on your own hardware to evaluate changes.
 

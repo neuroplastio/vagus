@@ -30,11 +30,11 @@ jobs:
           go-version-file: go.mod
           cache-dependency-path: |
             go.sum
-            pkg/endpoint/go.sum
+            pkg/connector/go.sum
       - name: Test release sources
         run: |
           go test -race ./...
-          go -C pkg/endpoint test -race ./...
+          go -C pkg/connector test -race ./...
           go -C pkg/handoff test -race ./...
           node --test pkg/browser/web/client.test.mjs
       - name: Package Linux relay

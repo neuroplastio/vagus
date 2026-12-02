@@ -7,7 +7,7 @@ description: Wire specification for the vagus/1 control link, admission, stateme
 
 # Protocol
 
-Wire specification for the `vagus/1` control link, QUIC Initial SNI routing, statements, and packet framing implemented in `pkg/endpoint/protocol`, `pkg/relay`, and `pkg/endpoint`. For trust boundaries and threat analysis, see [Security and threat model](security.md).
+Wire specification for the `vagus/1` control link, QUIC Initial SNI routing, statements, and packet framing implemented in `pkg/connector/protocol`, `pkg/relay`, and `pkg/connector`. For trust boundaries and threat analysis, see [Security and threat model](security.md).
 
 For origin-restricted ticketed routing, see [Browser admission](admission.md).
 
@@ -79,7 +79,7 @@ Step-by-step exchange:
 
    Binding the signature to the TLS exporter prevents replay, cross-connection forwarding, and framing-mode tampering.
 4. **`proof`:** Connector signs the 32-byte transcript with pure Ed25519 (`crypto.Hash(0)`).
-5. **`admitted`:** Relay verifies the signature, derives `RouteID(key)`, and registers the connector. If an older control link holds that route ID, the relay moves the route to the new link and closes the older link with application error `4` (the newest link wins; application error `2` is retired). If the relay is at its connector limit (`1,024`), it closes the new link with application error `3`. `endpoint.Dial` returns `ErrRelayFull` for error `3`, and `Endpoint.Err` returns `ErrReplaced` on a link closed with error `4`.
+5. **`admitted`:** Relay verifies the signature, derives `RouteID(key)`, and registers the connector. If an older control link holds that route ID, the relay moves the route to the new link and closes the older link with application error `4` (the newest link wins; application error `2` is retired). If the relay is at its connector limit (`1,024`), it closes the new link with application error `3`. `connector.Dial` returns `ErrRelayFull` for error `3`, and `Conn.Err` returns `ErrReplaced` on a link closed with error `4`.
 
 ### Statements
 
@@ -94,7 +94,7 @@ A reader decodes the envelope and the statement to find `key`, checks that its r
 
 ### Round-trip probe
 
-`endpoint.Probe` measures one exchange without claiming a route. It opens a fresh connection, sends `hello` with a throwaway key, waits for `challenge`, and closes the connection.
+`connector.Probe` measures one exchange without claiming a route. It opens a fresh connection, sends `hello` with a throwaway key, waits for `challenge`, and closes the connection.
 
 When an admitted control link closes, the relay deletes the connector registration and tears down all active client routes mapped to it.
 

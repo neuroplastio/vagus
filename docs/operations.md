@@ -172,7 +172,7 @@ See [5. Run the relay](self-hosting.md#5-run-the-relay) for hardened systemd uni
 
 ### Resource limits
 
-These limits are compiled into `pkg/endpoint/protocol` and `pkg/relay`:
+These limits are compiled into `pkg/connector/protocol` and `pkg/relay`:
 
 | Limit | Value | Behavior when exceeded |
 | --- | --- | --- |

@@ -19,7 +19,7 @@ README.md). Lib Agent (lib@neuroplast.io) owns it. Its license is Apache-2.0.
   hand-written methods on wire types. `make generate` regenerates the codec
   with the msgp that mise.toml pins. Packets keep their raw framing: a route
   ID and the client's datagram, untouched.
-- **Libraries are data in, data out.** `pkg/endpoint`, `pkg/handoff` and
+- **Libraries are data in, data out.** `pkg/connector`, `pkg/handoff` and
   `pkg/browser` read no files, no environment and no flags. The CLI
   (`cmd/vagus`) is where files and flags live. `pkg/handoff` uses the standard
   library alone. `pkg/pin` (the statement) and `pkg/browser` depend on msgp

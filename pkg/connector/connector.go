@@ -1,5 +1,6 @@
-// Package endpoint attaches a UDP backend to a relay over an outbound QUIC connection.
-package endpoint
+// Package connector attaches a UDP backend to a relay over an outbound QUIC
+// connection: the connector's control link.
+package connector
 
 import (
 	"context"
@@ -15,7 +16,7 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
-	"neuroplast.io/vagus/pkg/endpoint/protocol"
+	"neuroplast.io/vagus/pkg/connector/protocol"
 	"neuroplast.io/vagus/pkg/pin"
 )
 
@@ -25,7 +26,7 @@ const (
 	ModeDatagram = protocol.ModeDatagram
 )
 
-// RouteID returns the DNS label an endpoint can claim with its public key.
+// RouteID returns the DNS label a connector claims with its identity key.
 func RouteID(key ed25519.PublicKey) string { return protocol.RouteID(key) }
 
 // ErrReplaced is Err's when a newer link proved the same route's key and the
@@ -34,29 +35,30 @@ func RouteID(key ed25519.PublicKey) string { return protocol.RouteID(key) }
 // with one key would take the route from each other for ever.
 var ErrReplaced = errors.New("another connector with this route's key took the route over")
 
-// ErrRelayFull is Dial's error when the relay serves no more endpoints.
-var ErrRelayFull = errors.New("the relay holds as many endpoints as it serves")
+// ErrRelayFull is Dial's error when the relay serves no more connectors.
+var ErrRelayFull = errors.New("the relay holds as many connectors as it serves")
 
 // MaxStatement bounds what Publish takes.
 const MaxStatement = protocol.MaxStatement
 
 // ErrStatementRefused is Publish's error when the statement isn't signed by
-// this endpoint's key.
+// this connector's identity key.
 var ErrStatementRefused = protocol.ErrStatementRefused
 
-// Endpoint is an admitted outbound link. Each route is a separate UDP flow.
-type Endpoint struct {
+// Conn is a connector's admitted control link to a relay. Each route is a
+// separate UDP flow.
+type Conn struct {
 	link  *protocol.Link
 	route string
 }
 
 // Done is closed when the link ends, by Close, the relay or the network.
-func (e *Endpoint) Done() <-chan struct{} { return e.link.Conn().Context().Done() }
+func (c *Conn) Done() <-chan struct{} { return c.link.Conn().Context().Done() }
 
 // Err is why the link ended, or nil while it holds: ErrReplaced when a
 // newer link took the route over.
-func (e *Endpoint) Err() error {
-	cause := context.Cause(e.link.Conn().Context())
+func (c *Conn) Err() error {
+	cause := context.Cause(c.link.Conn().Context())
 	if named := named(cause); named != nil {
 		return named
 	}
@@ -64,18 +66,18 @@ func (e *Endpoint) Err() error {
 }
 
 // RTT is the link's smoothed round-trip time to the relay.
-func (e *Endpoint) RTT() time.Duration { return e.link.Conn().ConnectionStats().SmoothedRTT }
+func (c *Conn) RTT() time.Duration { return c.link.Conn().ConnectionStats().SmoothedRTT }
 
 // Publish replaces the statement the relay serves for this route at
 // GET /v1/statements/<route ID> on its HTTPS listener: the pin a client checks
 // the service's certificate against (package pin's Keyring.Statement). It
-// must be signed by this endpoint's key; the relay refuses any other.
+// must be signed by this connector's identity key; the relay refuses any other.
 // Publish again after a reconnect, and whenever the Keyring rotates.
-func (e *Endpoint) Publish(ctx context.Context, statement []byte) error {
-	if _, err := pin.Open(statement, e.route); err != nil {
+func (c *Conn) Publish(ctx context.Context, statement []byte) error {
+	if _, err := pin.Open(statement, c.route); err != nil {
 		return fmt.Errorf("%w: %w", ErrStatementRefused, err)
 	}
-	return e.link.Publish(ctx, statement)
+	return c.link.Publish(ctx, statement)
 }
 
 // Probe measures the round trip to a relay's control address: a QUIC
@@ -121,17 +123,17 @@ func named(err error) error {
 }
 
 // Dial authenticates the relay with config and claims the identity of signer.
-// Use ModeStream or ModeDatagram for framing. The caller closes the returned endpoint.
-func Dial(ctx context.Context, address string, config *tls.Config, signer crypto.Signer, mode string) (*Endpoint, error) {
+// Use ModeStream or ModeDatagram for framing. The caller closes the returned Conn.
+func Dial(ctx context.Context, address string, config *tls.Config, signer crypto.Signer, mode string) (*Conn, error) {
 	if mode != ModeStream && mode != ModeDatagram {
 		return nil, fmt.Errorf("unknown framing %q", mode)
 	}
 	if signer == nil || config == nil {
-		return nil, errors.New("relay TLS configuration and endpoint signer required")
+		return nil, errors.New("relay TLS configuration and identity key required")
 	}
 	key, ok := signer.Public().(ed25519.PublicKey)
 	if !ok || len(key) != ed25519.PublicKeySize {
-		return nil, errors.New("endpoint key must be Ed25519")
+		return nil, errors.New("identity key must be Ed25519")
 	}
 	cfg := config.Clone()
 	cfg.NextProtos = []string{protocol.ALPN}
@@ -148,10 +150,10 @@ func Dial(ctx context.Context, address string, config *tls.Config, signer crypto
 		_ = c.CloseWithError(1, "admission failed")
 		return nil, err
 	}
-	return &Endpoint{link: l, route: protocol.RouteID(key)}, nil
+	return &Conn{link: l, route: protocol.RouteID(key)}, nil
 }
 
-func (e *Endpoint) Close() error { return e.link.Close() }
+func (c *Conn) Close() error { return c.link.Close() }
 
 type backendPeer struct {
 	socket *net.UDPConn
@@ -160,12 +162,12 @@ type backendPeer struct {
 
 // ForwardUDP serves the admitted link until cancellation or disconnect. A
 // dedicated connected socket per client preserves peer addresses at the backend.
-// Call once per endpoint. The destination is fixed by the local operator.
-func (e *Endpoint) ForwardUDP(ctx context.Context, backend *net.UDPAddr) error {
+// Call once per Conn. The destination is fixed by the local operator.
+func (c *Conn) ForwardUDP(ctx context.Context, backend *net.UDPAddr) error {
 	if backend == nil || backend.Port <= 0 || backend.Port > 65535 || len(backend.IP) == 0 || backend.IP.IsUnspecified() {
 		return errors.New("backend must be a concrete UDP address and port")
 	}
-	stop := context.AfterFunc(ctx, func() { _ = e.Close() })
+	stop := context.AfterFunc(ctx, func() { _ = c.Close() })
 	defer stop()
 	var mu sync.RWMutex
 	var readers sync.WaitGroup
@@ -199,11 +201,11 @@ func (e *Endpoint) ForwardUDP(ctx context.Context, backend *net.UDPAddr) error {
 				continue
 			}
 			p.seen.Store(time.Now().UnixNano())
-			err = e.link.Send(id, b[:n])
+			err = c.link.Send(id, b[:n])
 			if err != nil {
 				var large *quic.DatagramTooLargeError
 				if !errors.As(err, &large) {
-					_ = e.Close()
+					_ = c.Close()
 					return
 				}
 			}
@@ -211,12 +213,12 @@ func (e *Endpoint) ForwardUDP(ctx context.Context, backend *net.UDPAddr) error {
 	}
 	recvBuf := make([]byte, 65535)
 	for {
-		id, b, err := e.link.ReceiveInto(ctx, recvBuf)
+		id, b, err := c.link.ReceiveInto(ctx, recvBuf)
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
 			}
-			if n := e.Err(); errors.Is(n, ErrReplaced) {
+			if n := c.Err(); errors.Is(n, ErrReplaced) {
 				return n
 			}
 			return err

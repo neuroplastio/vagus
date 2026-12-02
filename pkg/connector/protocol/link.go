@@ -1,4 +1,4 @@
-// Package protocol implements the authenticated relay-to-endpoint link.
+// Package protocol implements the authenticated relay-to-connector link.
 package protocol
 
 import (
@@ -23,7 +23,7 @@ import (
 
 const ALPN = "vagus/1"
 
-// Framing modes negotiated on the relay-to-endpoint link.
+// Framing modes negotiated on the relay-to-connector link.
 const (
 	ModeStream   = "stream"
 	ModeDatagram = "datagram"
@@ -101,7 +101,7 @@ func send(s io.Writer, m msgp.Encodable) error {
 	return err
 }
 
-// RouteID returns the DNS label an endpoint can claim with this key.
+// RouteID returns the DNS label a connector claims with this key.
 func RouteID(key ed25519.PublicKey) string {
 	digest := sha256.Sum256(key)
 	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(digest[:]))
@@ -257,7 +257,7 @@ func Admit(ctx context.Context, c *quic.Conn) (*Link, string, error) {
 		return nil, "", err
 	}
 	if !ed25519.Verify(hello.Key, transcript, proof.Signature) {
-		return nil, "", errors.New("invalid endpoint signature")
+		return nil, "", errors.New("invalid connector signature")
 	}
 	held = true
 	return newLink(c, s, hello.Mode, r), RouteID(hello.Key), nil
@@ -425,7 +425,7 @@ func (l *Link) Publish(ctx context.Context, statement []byte) error {
 	return nil
 }
 
-// AcceptStatement waits for an endpoint's next published statement and
+// AcceptStatement waits for a connector's next published statement and
 // acknowledges it once store has kept it; when store refuses it, so does the
 // stream. store owns the slice.
 func AcceptStatement(ctx context.Context, c *quic.Conn, store func([]byte) error) error {

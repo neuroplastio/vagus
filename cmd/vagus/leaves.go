@@ -13,7 +13,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"neuroplast.io/vagus/pkg/endpoint"
+	"neuroplast.io/vagus/pkg/connector"
 	"neuroplast.io/vagus/pkg/pin/pintls"
 )
 
@@ -87,7 +87,7 @@ func (d *leafDir) rotate(now time.Time) (bool, error) {
 
 // keep rotates the leaves every hour and publishes each new statement, until
 // ctx ends.
-func (d *leafDir) keep(ctx context.Context, ep *endpoint.Endpoint) error {
+func (d *leafDir) keep(ctx context.Context, ep *connector.Conn) error {
 	publish := func() error {
 		st, err := d.keyring.Statement(nil)
 		if err != nil {

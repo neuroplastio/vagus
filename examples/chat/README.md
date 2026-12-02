@@ -7,7 +7,7 @@ the page. The page dials the room through the relay with the
 
 What it shows:
 
-- **The connector inside a service.** `endpoint.Dial` and `ForwardUDP` in a
+- **The connector inside a service.** `connector.Dial` and `ForwardUDP` in a
   few lines, with no sidecar.
 - **TLS pinned to the name.** The room's leaves come from a keyring its
   route key signs (`pkg/pin/pintls`). It publishes their statement to the

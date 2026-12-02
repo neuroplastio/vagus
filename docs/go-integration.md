@@ -7,7 +7,7 @@ description: Embed the connector or relay in Go programs and manage pinned leaf 
 
 # Go integration
 
-Go services can embed the connector via `neuroplast.io/vagus/pkg/endpoint` to expose an existing QUIC listener without running a separate sidecar process. Supply a persistent Ed25519 `crypto.Signer`, a `*tls.Config` trusting your relay, and the backend UDP address, then call `endpoint.Dial` and `ForwardUDP`. Use `neuroplast.io/vagus/pkg/pin/pintls` to generate and rotate leaf certificates that clients pin to the route ID (see [Pinning the service certificate](#pinning-the-service-certificate)).
+Go services can embed the connector via `neuroplast.io/vagus/pkg/connector` to expose an existing QUIC listener without running a separate sidecar process. Supply a persistent Ed25519 `crypto.Signer`, a `*tls.Config` trusting your relay, and the backend UDP address, then call `connector.Dial` and `ForwardUDP`. Use `neuroplast.io/vagus/pkg/pin/pintls` to generate and rotate leaf certificates that clients pin to the route ID (see [Pinning the service certificate](#pinning-the-service-certificate)).
 
 Go programs can also embed the relay via `neuroplast.io/vagus/pkg/relay`.
 
@@ -16,14 +16,14 @@ Go programs can also embed the relay via `neuroplast.io/vagus/pkg/relay`.
 Each library ships as a dedicated Go module so services pull only what they use:
 
 ```sh
-go get neuroplast.io/vagus/pkg/endpoint@latest
+go get neuroplast.io/vagus/pkg/connector@latest
 ```
 
 ```mermaid
 flowchart LR
-    app["Go application"] --> endpoint["pkg/endpoint"]
+    app["Go application"] --> endpoint["pkg/connector"]
     cli["vagus connect"] --> endpoint
-    endpoint --> protocol["pkg/endpoint/protocol"]
+    endpoint --> protocol["pkg/connector/protocol"]
     relay["pkg/relay"] --> protocol
     wasm["Browser Wasm app<br/>(TinyGo / Go)"] --> browser["pkg/browser"]
     browser -. "syscall/js" .-> bridge["pkg/browser/web/client.mjs"]
@@ -33,10 +33,10 @@ flowchart LR
 
 ## Embed the connector
 
-### `pkg/endpoint`
+### `pkg/connector`
 
 ```go
-package endpoint // import "neuroplast.io/vagus/pkg/endpoint"
+package connector // import "neuroplast.io/vagus/pkg/connector"
 
 func RouteID(key ed25519.PublicKey) string
 
@@ -46,33 +46,33 @@ func Dial(
     config *tls.Config,
     signer crypto.Signer,
     mode string,
-) (*Endpoint, error)
+) (*Conn, error)
 
 func Probe(ctx context.Context, address string, config *tls.Config) (time.Duration, error)
 
 var ErrReplaced, ErrRelayFull, ErrStatementRefused error
 const MaxStatement = 4096
 
-type Endpoint struct { /* unexported fields */ }
+type Conn struct { /* unexported fields */ }
 
-func (e *Endpoint) ForwardUDP(ctx context.Context, backend *net.UDPAddr) error
-func (e *Endpoint) Publish(ctx context.Context, statement []byte) error
-func (e *Endpoint) Done() <-chan struct{}
-func (e *Endpoint) Err() error
-func (e *Endpoint) RTT() time.Duration
-func (e *Endpoint) Close() error
+func (c *Conn) ForwardUDP(ctx context.Context, backend *net.UDPAddr) error
+func (c *Conn) Publish(ctx context.Context, statement []byte) error
+func (c *Conn) Done() <-chan struct{}
+func (c *Conn) Err() error
+func (c *Conn) RTT() time.Duration
+func (c *Conn) Close() error
 ```
 
 - **`RouteID`:** Returns the 52-character lowercase unpadded base32 encoding of `SHA-256(key)`. Use it to derive `<route-id>.<domain>`.
-- **`Dial`:** Connects to the relay control `host:port`. `config` must be non-nil and authenticates the relay certificate. `Dial` clones it and enforces `MinVersion = tls.VersionTLS13` and `NextProtos = []string{"vagus/1"}`. `signer` must be a non-nil `crypto.Signer` with an `ed25519.PublicKey` (such as an `ed25519.PrivateKey` or an HSM-backed signer). `mode` is `endpoint.ModeStream` or `endpoint.ModeDatagram`. The caller must call `e.Close()`. `Dial` takes over any existing control link holding the same route ID on the relay, so a restarted service recovers without waiting for idle timeout. Returns `ErrRelayFull` when the relay is at its connector limit.
+- **`Dial`:** Connects to the relay control `host:port`. `config` must be non-nil and authenticates the relay certificate. `Dial` clones it and enforces `MinVersion = tls.VersionTLS13` and `NextProtos = []string{"vagus/1"}`. `signer` must be a non-nil `crypto.Signer` with an `ed25519.PublicKey` (such as an `ed25519.PrivateKey` or an HSM-backed signer). `mode` is `connector.ModeStream` or `connector.ModeDatagram`. The caller must call `e.Close()`. `Dial` takes over any existing control link holding the same route ID on the relay, so a restarted service recovers without waiting for idle timeout. Returns `ErrRelayFull` when the relay is at its connector limit.
 - **`Probe`:** Measures one control round trip without claiming a route, useful for ranking relay sites before dialing.
 - **`Publish`:** Replaces the statement served at `GET /v1/statements/<route-id>` on the relay's HTTPS listener (up to `MaxStatement` bytes, from `Keyring.Statement` in [Pinning the service certificate](#pinning-the-service-certificate)). The statement must be signed by this connector's identity key, or `Publish` returns `ErrStatementRefused` (the relay verifies this as well). Republish after every reconnect and every keyring rotation.
 - **`Done` / `Err` / `RTT`:** `Done` closes when the control link ends, `Err` reports why, and `RTT` returns the link's smoothed round-trip time. `Err` returns `ErrReplaced` if a newer control link proved the same identity key and took over the route. Do not reconnect automatically on `ErrReplaced`, or two connectors with the same key will repeatedly displace each other. Stop and report the conflict.
-- **`ForwardUDP`:** Call once per `*Endpoint`. `backend` must be a concrete `*net.UDPAddr` with a non-unspecified IP and non-zero port. Opens one connected UDP socket per client return-route ID and blocks until `ctx` cancels or the control link closes. Closes all backend sockets and waits for reader goroutines before returning.
+- **`ForwardUDP`:** Call once per `*Conn`. `backend` must be a concrete `*net.UDPAddr` with a non-unspecified IP and non-zero port. Opens one connected UDP socket per client return-route ID and blocks until `ctx` cancels or the control link closes. Closes all backend sockets and waits for reader goroutines before returning.
 
 ### Example: embedded connector
 
-Run `pkg/endpoint` in the same process as your QUIC, HTTP/3, or WebTransport server:
+Run `pkg/connector` in the same process as your QUIC, HTTP/3, or WebTransport server:
 
 ```go
 package main
@@ -90,7 +90,7 @@ import (
 	"syscall"
 	"time"
 
-	"neuroplast.io/vagus/pkg/endpoint"
+	"neuroplast.io/vagus/pkg/connector"
 )
 
 func runConnector(
@@ -108,7 +108,7 @@ func runConnector(
 		ServerName: relayServerName,
 		RootCAs:    relayRoots, // nil uses system roots
 	}
-	ep, err := endpoint.Dial(dialCtx, relayAddr, tlsCfg, identity, endpoint.ModeStream)
+	ep, err := connector.Dial(dialCtx, relayAddr, tlsCfg, identity, connector.ModeStream)
 	if err != nil {
 		return err
 	}
@@ -126,7 +126,7 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Printf("Service hostname: %s.relay.example.com\n", endpoint.RouteID(pub))
+	fmt.Printf("Service hostname: %s.relay.example.com\n", connector.RouteID(pub))
 
 	backendAddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:4443")
 	if err != nil {
@@ -148,7 +148,7 @@ func main() {
 }
 ```
 
-Your backend QUIC listener on `127.0.0.1:4443` manages its own application `*tls.Config`, ALPNs, client authentication, and HTTP/3 or WebTransport handlers. `pkg/endpoint` never inspects or terminates application TLS.
+Your backend QUIC listener on `127.0.0.1:4443` manages its own application `*tls.Config`, ALPNs, client authentication, and HTTP/3 or WebTransport handlers. `pkg/connector` never inspects or terminates application TLS.
 
 ## Pinning the service certificate
 
@@ -300,6 +300,6 @@ func main() {
 [`pkg/relay/relay_test.go`](../pkg/relay/relay_test.go) demonstrates an in-process test harness:
 
 1. Allocates three ephemeral loopback UDP sockets (`public`, `control`, `backend`).
-2. Generates separate self-signed certificates for the relay control listener and the backend hostname (`endpoint.RouteID(pub) + ".relay.test"`).
-3. Runs `relay.Serve`, `endpoint.Dial` with `ForwardUDP`, and a `quic.Listen` backend concurrently under one timeout context.
+2. Generates separate self-signed certificates for the relay control listener and the backend hostname (`connector.RouteID(pub) + ".relay.test"`).
+3. Runs `relay.Serve`, `connector.Dial` with `ForwardUDP`, and a `quic.Listen` backend concurrently under one timeout context.
 4. Dials through `public` with QUIC v1-only and v2-only peers across both framing modes, verifying end-to-end TLS authentication against the backend certificate.

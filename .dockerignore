@@ -9,8 +9,8 @@
 !pkg/
 !pkg/relay/
 !pkg/relay/**
-!pkg/endpoint/
-!pkg/endpoint/**
+!pkg/connector/
+!pkg/connector/**
 !pkg/handoff/
 !pkg/handoff/**
 *.pem

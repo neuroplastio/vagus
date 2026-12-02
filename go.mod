@@ -5,7 +5,7 @@ go 1.27.4
 require (
 	github.com/quic-go/quic-go v0.59.0
 	golang.org/x/crypto v0.59.0
-	neuroplast.io/vagus/pkg/endpoint v0.0.0-20261202092555-0d0be2a1c384
+	neuroplast.io/vagus/pkg/connector v0.0.0-20261202092555-0d0be2a1c384
 	neuroplast.io/vagus/pkg/handoff v0.0.0-20261202092555-0d0be2a1c384
 	neuroplast.io/vagus/pkg/pin v0.0.0-20261202092555-0d0be2a1c384
 )
@@ -17,7 +17,7 @@ require (
 	golang.org/x/sys v0.50.0 // indirect
 )
 
-replace neuroplast.io/vagus/pkg/endpoint => ./pkg/endpoint
+replace neuroplast.io/vagus/pkg/connector => ./pkg/connector
 
 replace neuroplast.io/vagus/pkg/handoff => ./pkg/handoff
 

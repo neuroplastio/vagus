@@ -110,7 +110,7 @@ flowchart LR
 
 ### Channel-bound admission
 
-During control admission (`pkg/endpoint/protocol`), the relay sends a random 32-byte nonce. Both sides derive a 32-byte transcript from their control TLS 1.3 session via `ExportKeyingMaterial` with label `"EXPORTER-vagus-admission-" + mode` (`stream` or `datagram`) and the nonce as context. The connector signs that transcript with its identity key ([`link.go`](../pkg/endpoint/protocol/link.go): `challenge`, `Prove`, `Admit`).
+During control admission (`pkg/connector/protocol`), the relay sends a random 32-byte nonce. Both sides derive a 32-byte transcript from their control TLS 1.3 session via `ExportKeyingMaterial` with label `"EXPORTER-vagus-admission-" + mode` (`stream` or `datagram`) and the nonce as context. The connector signs that transcript with its identity key ([`link.go`](../pkg/connector/protocol/link.go): `challenge`, `Prove`, `Admit`).
 
 Binding the proof to the TLS session, nonce, and framing mode prevents:
 
@@ -149,7 +149,7 @@ See [Control link and admission (`vagus/1`)](protocol.md#control-link-and-admiss
 
 ### 4. Abusive clients and floods
 
-Built-in bounds in `pkg/relay` and `pkg/endpoint/protocol`:
+Built-in bounds in `pkg/relay` and `pkg/connector/protocol`:
 
 | Surface | Limit | Effect |
 | --- | --- | --- |
@@ -184,7 +184,7 @@ The relay VM, disk, or state directory is destroyed.
 
 - **No irreplaceable state:** Reinstall the binary, reissue the relay certificate from ACME or your CA, and restore any Turnstile secret from your secret store.
 - **In-memory state lost:** Active routes, published statements, browser admission tickets, and pending native handoff invitations (whose wrapping key is generated per process) disappear.
-- **Immediate impact:** All relayed sessions drop. Supervised `vagus connect` units restart and reconnect. An embedded connector should redial when `Endpoint.Done` closes, unless `Err` is `ErrReplaced`.
+- **Immediate impact:** All relayed sessions drop. Supervised `vagus connect` units restart and reconnect. An embedded connector should redial when `Conn.Done` closes, unless `Err` is `ErrReplaced`.
 - **After rebuild:** Connectors reclaim the same route IDs from their own identity keys and republish statements. Hostnames, pins, and client pairings remain valid. Reissue pending handoff invitations.
 - **Unaffected:** Direct peer-to-peer connections established outside the relay continue running.
 - **Mitigation:** Automate rebuilds and deploy a second relay site under a separate domain (see [Recovering from a lost relay host](self-hosting.md#recovering-from-a-lost-relay-host)).
