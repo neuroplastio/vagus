@@ -18,9 +18,10 @@ import (
 )
 
 // leafDir keeps a route's pinned leaves in a directory: keyring.msgp, the
-// keyring's saved state, and cert.pem and key.pem, the leaf the service
-// should present now. The service reads the two PEM files, and reloads them
-// when they change.
+// keyring's saved state (owner only), and cert.pem and key.pem, the leaf the
+// service should present now (owner and group). The service, in the
+// connector's group, reads the two PEM files and reloads them when they
+// change.
 type leafDir struct {
 	dir     string
 	keyring *pintls.Keyring
@@ -28,7 +29,7 @@ type leafDir struct {
 }
 
 func openLeafDir(dir string, identity ed25519.PrivateKey) (*leafDir, error) {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, err
 	}
 	d := &leafDir{dir: dir}
@@ -58,7 +59,7 @@ func (d *leafDir) rotate(now time.Time) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		if err := writeFile(filepath.Join(d.dir, "keyring.msgp"), state); err != nil {
+		if err := writeFile(filepath.Join(d.dir, "keyring.msgp"), state, 0o600); err != nil {
 			return false, err
 		}
 	}
@@ -73,10 +74,10 @@ func (d *leafDir) rotate(now time.Time) (bool, error) {
 		}
 		// The key first: a service that reloads between the two writes finds a
 		// pair that doesn't match and keeps its old one.
-		if err := writeFile(filepath.Join(d.dir, "key.pem"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key})); err != nil {
+		if err := writeFile(filepath.Join(d.dir, "key.pem"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0o640); err != nil {
 			return false, err
 		}
-		if err := writeFile(filepath.Join(d.dir, "cert.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Certificate[0]})); err != nil {
+		if err := writeFile(filepath.Join(d.dir, "cert.pem"), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Certificate[0]}), 0o640); err != nil {
 			return false, err
 		}
 		d.serving = c.Certificate[0]
@@ -119,15 +120,19 @@ func (d *leafDir) keep(ctx context.Context, ep *endpoint.Endpoint) error {
 	}
 }
 
-// writeFile replaces path with b, readable by its owner alone, so a reader
-// sees the old file or the new one.
-func writeFile(path string, b []byte) error {
+// writeFile replaces path with b, with the given mode, so a reader sees the
+// old file or the new one.
+func writeFile(path string, b []byte, mode os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {
 		return err
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }()
 	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Chmod(mode); err != nil {
 		_ = tmp.Close()
 		return err
 	}

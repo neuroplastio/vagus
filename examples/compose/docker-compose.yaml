@@ -21,14 +21,15 @@ services:
       - -key=/keys/control.key
       # Setting ADMISSION_ORIGINS requires tickets for every route.
       - -allow-origins=${ADMISSION_ORIGINS:-}
-      - -https=${RELAY_HTTPS_LISTEN:-${ADMISSION_ORIGINS:+:19453}}
+      # HTTPS serves each route's statement, which browsers pin, and
+      # admission and handoff when they are enabled.
+      - -https=${RELAY_HTTPS_LISTEN:-:19453}
       - -native-handoff=${NATIVE_HANDOFF:-false}
       - -admission-rate=${ADMISSION_RATE:-0}
     ports:
       - "${PUBLIC_PORT:-443}:19452/udp"
       - "${CONTROL_PORT:-19451}:19451/udp"
-      # With admission or handoff enabled, uncomment to publish shared HTTPS.
-      # - "${ADMISSION_PORT:-443}:19453/tcp"
+      - "${HTTPS_PORT:-443}:19453/tcp"
     volumes:
       - type: bind
         source: ${CONTROL_CERT:-./keys/control.pem}
@@ -42,6 +43,9 @@ services:
         bind: {create_host_path: false}
 
   # Enable this service on the backend host if the app uses the CLI connector.
+  # It keeps the app's pinned TLS leaf in the leaves volume: mount it in the
+  # app's container read-only, run the app with the same group, and serve
+  # cert.pem and key.pem from it.
   connector:
     <<: *runtime
     profiles: [connector]
@@ -50,9 +54,14 @@ services:
       - -relay=${CONTROL_ADDRESS:-control.relay.example.com:19451}
       - -backend=${BACKEND_ADDRESS:-app:4443}
       - -identity=/keys/endpoint.pem
+      - -leaf-dir=/leaves
     volumes:
+      - leaves:/leaves
       - type: bind
         source: ${ENDPOINT_KEY:-./keys/endpoint.pem}
         target: /keys/endpoint.pem
         read_only: true
         bind: {create_host_path: false}
+
+volumes:
+  leaves:
