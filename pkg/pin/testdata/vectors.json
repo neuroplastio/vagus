@@ -34,6 +34,23 @@
     "data": "6170702064617461"
   },
   {
+    "name": "sub-second times",
+    "statement": "82a973746174656d656e74c48983a36b6579c4208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5ca66c65617665739183a6736861323536c420ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddaa6e6f745f6265666f7265d7ff773594006b0e0e01a96e6f745f6166746572d7ff1d6f34546b1f3180a464617461c400a97369676e6174757265c440c8dbee8bb87f9bcbbc933c3c72eb78028585d7b710f13cb3700399989fe9ee6b0330e84657563b84b4dbf17ef29ed801859cc4dd73ef7ffba65f2ae45563e803",
+    "route": "gr2q7gf5lh6pzfdnurnkvputhpqvjjfvbfhbysv7ikdgkbptzf7a",
+    "now": "2026-12-01T00:00:02Z",
+    "want": "ok",
+    "hashes": [
+      "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    ]
+  },
+  {
+    "name": "sub-second times, a moment early",
+    "statement": "82a973746174656d656e74c48983a36b6579c4208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5ca66c65617665739183a6736861323536c420ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddaa6e6f745f6265666f7265d7ff773594006b0e0e01a96e6f745f6166746572d7ff1d6f34546b1f3180a464617461c400a97369676e6174757265c440c8dbee8bb87f9bcbbc933c3c72eb78028585d7b710f13cb3700399989fe9ee6b0330e84657563b84b4dbf17ef29ed801859cc4dd73ef7ffba65f2ae45563e803",
+    "route": "gr2q7gf5lh6pzfdnurnkvputhpqvjjfvbfhbysv7ikdgkbptzf7a",
+    "now": "2026-12-01T00:00:01Z",
+    "want": "no-valid-leaf"
+  },
+  {
     "name": "every leaf expired",
     "statement": "82a973746174656d656e74c4d483a36b6579c4208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5ca66c65617665739283a6736861323536c420aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa6e6f745f6265666f7265d6ff6b0e0e00a96e6f745f6166746572d6ff6b1f318083a6736861323536c420bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbaa6e6f745f6265666f7265d6ff6b174880a96e6f745f6166746572d6ff6b286c00a464617461c4086170702064617461a97369676e6174757265c4401d210cf0784148a1d4371563abd0fc7832ba5f4ba11782789f5f0bb79f94ada6c3cd106cbbb469edc541856e9f786a2a60cbab2aaab4f48c3aaa8b3169ae8404",
     "route": "gr2q7gf5lh6pzfdnurnkvputhpqvjjfvbfhbysv7ikdgkbptzf7a",

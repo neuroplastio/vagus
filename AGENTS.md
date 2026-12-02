@@ -22,10 +22,16 @@ README.md). Lib Agent (lib@neuroplast.io) owns it. Its license is Apache-2.0.
 - **Libraries are data in, data out.** `pkg/endpoint`, `pkg/handoff` and
   `pkg/browser` read no files, no environment and no flags. The CLI
   (`cmd/vagus`) is where files and flags live. `pkg/handoff` uses the standard
-  library alone, and `pkg/browser` has no Go dependencies and builds with
-  TinyGo.
+  library alone. `pkg/pin` (the statement) and `pkg/browser` depend on msgp
+  alone and build with TinyGo; the TLS side of pinning is `pkg/pin/pintls`.
+- **The route ID is the pin.** A client checks the service's certificate
+  against the route's key, by the statement or the leaf extension, and the
+  relay can't forge either. A change that lets a client dial unpinned without
+  `trustRelayOperator`, or weakens either check, is a decision for the
+  maintainer. `pkg/pin/testdata/vectors.json` is shared by the Go and JS
+  checks; a change to the encoding regenerates it and changes both.
 - **Every input from the network is bounded** before it is allocated: the
-  relay's tables, the Initial reassembly, control messages, details and
+  relay's tables, the Initial reassembly, control messages, statements and
   handoff tickets. A new input gets a limit and a test that a peer can't pass
   it.
 - **Nothing private in the tree or the history:** no internal hostnames,
@@ -36,8 +42,9 @@ README.md). Lib Agent (lib@neuroplast.io) owns it. Its license is Apache-2.0.
   told to that user's agent before it lands, with what to change. Users move
   their own pins; vagus never edits a user's repository.
 - **The gate is `mise exec -- make check`:** race tests for every module,
-  the browser client's Node tests, golangci-lint for all four modules and the
-  chat example, and a TinyGo build of the browser example. Heavy runs are
+  pkg/pin's tests under TinyGo, the browser client's Node tests (with the
+  shared vectors), golangci-lint for every module and the chat example, and a
+  TinyGo build of the browser example. Heavy runs are
   capped. Benchmarks (`make bench`) are for comparing a change, never load
   for its own sake.
 - **Docs are part of the change.** README.md and docs/ follow the code in the

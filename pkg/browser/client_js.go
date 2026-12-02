@@ -7,7 +7,11 @@ package browser
 import (
 	"context"
 	"errors"
+	"strings"
 	"syscall/js"
+	"time"
+
+	"neuroplast.io/vagus/pkg/pin"
 )
 
 // Session multiplexes streams on one browser WebTransport connection.
@@ -16,28 +20,51 @@ type Session struct {
 	done      chan struct{}
 }
 
-// ErrNoDetails is FetchDetails's error when the relay holds none for the
-// endpoint: it is not registered there, or has published nothing.
-var ErrNoDetails = errors.New("browser: the relay holds no details for this endpoint")
+// ErrNoStatement is the error when there is no statement to pin: the relay
+// holds none for the route, or Options names no relay to fetch one from.
+var ErrNoStatement = errors.New("browser: no statement for this route")
 
-// FetchDetails reads the details the endpoint routeID last published at the
-// relay whose admission origin is admissionURL. They are as the endpoint
-// sent them: verify them before trusting them.
-func FetchDetails(ctx context.Context, admissionURL, routeID string) ([]byte, error) {
-	fetch := js.Global().Get("vagusDetails")
+// Options says how Dial pins the service. The first of these it has decides:
+//
+//   - CertificateHashes: SHA-256 digests the page already trusts.
+//   - Statement: the route's statement, from FetchStatement or the page's own
+//     channel, checked against the route ID with pin.Verify.
+//   - RelayURL: where Dial fetches the statement, then checks it the same way.
+//
+// Without any of them, Dial refuses with ErrNoStatement, unless
+// TrustRelayOperator is set: then it trusts browser PKI, which the relay's
+// operator controls for its domain.
+type Options struct {
+	// RelayURL is the relay's HTTPS origin, such as https://relay.example.
+	RelayURL string
+	// Admission asks RelayURL for a ticket first, for a relay run with
+	// -allow-origins. Install a getChallenge callback when it requires one.
+	Admission          bool
+	Statement          []byte
+	CertificateHashes  [][32]byte
+	TrustRelayOperator bool
+	// Now is when the statement's leaves must be valid; zero means now.
+	Now time.Time
+}
+
+// FetchStatement reads the statement route routeID's service last published at
+// the relay at relayURL, as bytes, or ErrNoStatement. Check it with
+// pin.Verify before trusting it, or hand it to Dial in Options.Statement.
+func FetchStatement(ctx context.Context, relayURL, routeID string) ([]byte, error) {
+	fetch := js.Global().Get("vagusFetchStatement")
 	if fetch.Type() != js.TypeFunction {
-		return nil, errors.New("browser: call install() from web/client.mjs before starting Wasm")
+		return nil, errNotInstalled
 	}
 	controller := js.Global().Get("AbortController").New()
 	opts := js.Global().Get("Object").New()
 	opts.Set("signal", controller.Get("signal"))
 	select {
-	case r := <-observe(fetch.Invoke(admissionURL, routeID, opts)):
+	case r := <-observe(fetch.Invoke(relayURL, routeID, opts)):
 		if r.err != nil {
 			return nil, r.err
 		}
 		if r.value.IsNull() {
-			return nil, ErrNoDetails
+			return nil, ErrNoStatement
 		}
 		b := make([]byte, r.value.Length())
 		js.CopyBytesToGo(b, r.value)
@@ -48,49 +75,69 @@ func FetchDetails(ctx context.Context, admissionURL, routeID string) ([]byte, er
 	}
 }
 
+var errNotInstalled = errors.New("browser: call install() from web/client.mjs before starting Wasm")
+
 // Done is closed when the session ends, closed by either side or lost.
 func (s *Session) Done() <-chan struct{} { return s.done }
 
-// Dial waits for the backend handshake. No certificateHashes selects browser
-// PKI. Otherwise the SHA-256 digest of the DER-encoded backend leaf must be
-// one of them. The context bounds the handshake. Close the returned session
-// to end its lifetime.
-func Dial(ctx context.Context, url string, certificateHashes [][32]byte) (*Session, error) {
-	return dial(ctx, url, certificateHashes, "")
-}
-
-// DialAdmitted obtains a fresh hostname from the relay for this connection.
-// Install a getChallenge callback on the page when the relay requires one.
-func DialAdmitted(ctx context.Context, url string, certificateHashes [][32]byte, admissionURL string) (*Session, error) {
-	if admissionURL == "" {
-		return nil, errors.New("browser: missing admission URL")
-	}
-	return dial(ctx, url, certificateHashes, admissionURL)
-}
-
-func dial(ctx context.Context, url string, certificateHashes [][32]byte, admissionURL string) (*Session, error) {
+// Dial opens a WebTransport session to url, https://<route ID>.<domain>/...,
+// pinned as opts says. It checks a statement here, in Go, and hands the
+// browser only the verified hashes. It returns pin.ErrWrongRoute,
+// pin.ErrNoValidLeaf and ErrNoStatement by name. The context bounds the
+// handshake. Close the returned session to end its lifetime.
+func Dial(ctx context.Context, url string, opts Options) (*Session, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	dial := js.Global().Get("vagusDial")
 	if dial.Type() != js.TypeFunction {
-		return nil, errors.New("browser: call install() from web/client.mjs before starting Wasm")
+		return nil, errNotInstalled
 	}
-	controller := js.Global().Get("AbortController").New()
-	opts := js.Global().Get("Object").New()
-	opts.Set("signal", controller.Get("signal"))
-	if admissionURL != "" {
-		opts.Set("admissionURL", admissionURL)
-	}
-	if len(certificateHashes) > 0 {
-		hashes := js.Global().Get("Array").New(len(certificateHashes))
-		for i, h := range certificateHashes {
-			hashes.SetIndex(i, bytesToJS(h[:]))
+	hashes := opts.CertificateHashes
+	if len(hashes) == 0 && (opts.Statement != nil || opts.RelayURL != "") {
+		route, err := routeOf(url)
+		if err != nil {
+			return nil, err
 		}
-		opts.Set("certificateHashes", hashes)
+		statement := opts.Statement
+		if statement == nil {
+			if statement, err = FetchStatement(ctx, opts.RelayURL, route); err != nil {
+				return nil, err
+			}
+		}
+		now := opts.Now
+		if now.IsZero() {
+			now = time.Now()
+		}
+		st, err := pin.Verify(statement, route, now)
+		if err != nil {
+			return nil, err
+		}
+		for _, l := range st.Leaves {
+			hashes = append(hashes, l.SHA256)
+		}
+	}
+	if len(hashes) == 0 && !opts.TrustRelayOperator {
+		return nil, ErrNoStatement
 	}
 
-	ready := observe(dial.Invoke(url, opts))
+	controller := js.Global().Get("AbortController").New()
+	o := js.Global().Get("Object").New()
+	o.Set("signal", controller.Get("signal"))
+	if opts.RelayURL != "" {
+		o.Set("relayURL", opts.RelayURL)
+	}
+	o.Set("admission", opts.Admission)
+	o.Set("trustRelayOperator", opts.TrustRelayOperator)
+	if len(hashes) > 0 {
+		list := js.Global().Get("Array").New(len(hashes))
+		for i, h := range hashes {
+			list.SetIndex(i, bytesToJS(h[:]))
+		}
+		o.Set("certificateHashes", list)
+	}
+
+	ready := observe(dial.Invoke(url, o))
 	select {
 	case r := <-ready:
 		if r.err != nil {
@@ -109,6 +156,19 @@ func dial(ctx context.Context, url string, certificateHashes [][32]byte, admissi
 		}
 		return nil, ctx.Err()
 	}
+}
+
+// routeOf is the route ID url names: its host's first label.
+func routeOf(url string) (string, error) {
+	host, ok := strings.CutPrefix(url, "https://")
+	if !ok {
+		return "", errors.New("browser: expected an https:// URL")
+	}
+	route, _, _ := strings.Cut(host, ".")
+	if len(route) != 52 {
+		return "", errors.New("browser: the URL's first label is not a route ID")
+	}
+	return route, nil
 }
 
 // OpenStream opens an independent, ordered bidirectional byte stream.

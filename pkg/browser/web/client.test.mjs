@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { dial } from "./client.mjs";
+import { dial, fetchStatement, routeID, statement, verifyStatement, VagusError } from "./client.mjs";
+
+// The vectors package pin's Go tests check: both must agree on every one.
+const vectors = JSON.parse(readFileSync(new URL("../../pin/testdata/vectors.json", import.meta.url)));
+const hex = s => Uint8Array.from(s.match(/../g) ?? [], h => parseInt(h, 16));
+const toHex = b => Array.from(b, x => x.toString(16).padStart(2, "0")).join("");
+const good = vectors.find(v => v.name === "current leaf only");
 
 function transport(t, ctor) {
   const descriptor = Object.getOwnPropertyDescriptor(globalThis, "WebTransport");
@@ -11,21 +18,78 @@ function transport(t, ctor) {
   });
 }
 
-test("passes the exact certificate digest or uses browser PKI", async t => {
-  transport(t, class {
-    closed = Promise.resolve();
-    ready = Promise.resolve();
-    constructor(url, options) { this.options = options; }
+class Recording {
+  closed = Promise.resolve();
+  ready = Promise.resolve();
+  constructor(url, options) { this.url = url; this.options = options; }
+}
+
+for (const v of vectors) {
+  test("vector: " + v.name, async () => {
+    const run = verifyStatement(hex(v.statement), v.route, new Date(v.now));
+    if (v.want !== "ok") {
+      await assert.rejects(run, e => e instanceof VagusError && e.code === v.want);
+      return;
+    }
+    const st = await run;
+    assert.deepEqual(st.leaves.map(l => toHex(l.sha256)), v.hashes);
+    assert.equal(toHex(st.data), v.data ?? "");
+    assert.equal(await routeID(st.key), v.route);
   });
-  const url = "https://service.example/echo";
+}
+
+test("dial pins the hashes of the statement it fetches, without pooling", async t => {
+  transport(t, Recording);
+  const relay = "https://relay.example";
+  t.mock.method(globalThis, "fetch", async (request, init) => {
+    assert.equal(request.href, relay + "/v1/statements/" + good.route);
+    assert.equal(init.credentials, "omit");
+    return new Response(hex(good.statement), { status: 200 });
+  });
+  const session = await dial("https://" + good.route + ".relay.example/echo", { relayURL: relay, now: new Date(good.now) });
+  assert.deepEqual(session.options, {
+    serverCertificateHashes: [{ algorithm: "sha-256", value: hex(good.hashes[0]) }],
+    allowPooling: false,
+  });
+});
+
+test("dial takes the page's statement without fetching", async t => {
+  transport(t, Recording);
+  t.mock.method(globalThis, "fetch", async () => assert.fail("unexpected fetch"));
+  const session = await dial("https://" + good.route + ".relay.example/", { statement: hex(good.statement), now: new Date(good.now) });
+  assert.equal(session.options.serverCertificateHashes.length, 1);
+});
+
+test("dial refuses by name and never opens WebTransport", async t => {
+  transport(t, class { constructor() { assert.fail("unexpected dial"); } });
+  const url = "https://" + good.route + ".relay.example/";
+  const code = c => e => e instanceof VagusError && e.code === c;
+  await assert.rejects(dial(url), code("no-statement"));
+  t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 404 }));
+  await assert.rejects(dial(url, { relayURL: "https://relay.example" }), code("no-statement"));
+  const other = vectors.find(v => v.want === "wrong-route");
+  await assert.rejects(dial(url, { statement: hex(other.statement), now: new Date(other.now) }), code("wrong-route"));
+  await assert.rejects(dial(url, { statement: hex(good.statement), now: new Date("2027-01-01T00:00:00Z") }), code("no-valid-leaf"));
+  await assert.rejects(dial(url, { statement: hex("c0ffee") }), code("malformed"));
+});
+
+test("without WebTransport, dial refuses by name", async t => {
+  transport(t, undefined);
+  await assert.rejects(dial("https://" + good.route + ".relay.example/", { trustRelayOperator: true }),
+    e => e instanceof VagusError && e.code === "no-webtransport");
+});
+
+test("caller's hashes, or browser PKI only when trusting the relay's operator", async t => {
+  transport(t, Recording);
+  const url = "https://" + good.route + ".relay.example/echo";
   const pin = new Uint8Array(32).fill(17);
-  const next = new Uint8Array(32).fill(18);
-  assert.deepEqual((await dial(url, { certificateHashes: [pin, next] })).options, {
-    serverCertificateHashes: [{ algorithm: "sha-256", value: pin }, { algorithm: "sha-256", value: next }],
+  assert.deepEqual((await dial(url, { certificateHashes: [pin] })).options, {
+    serverCertificateHashes: [{ algorithm: "sha-256", value: pin }], allowPooling: false,
   });
-  assert.deepEqual((await dial(url)).options, {});
+  assert.deepEqual((await dial(url, { trustRelayOperator: true })).options, {});
   await assert.rejects(dial(url, { certificateHashes: [new Uint8Array(31)] }), TypeError);
   await assert.rejects(dial(url, { certificateHashes: [] }), TypeError);
+  await assert.rejects(dial("https://service.example/", { trustRelayOperator: true }), TypeError);
 });
 
 test("canceling an in-flight handshake closes the native transport", async t => {
@@ -36,55 +100,60 @@ test("canceling an in-flight handshake closes the native transport", async t => 
     close() { closed = true; this.reject(new Error("closed")); }
   });
   const controller = new AbortController();
-  const result = dial("https://service.example/", { signal: controller.signal });
+  const result = dial("https://" + good.route + ".relay.example/", { trustRelayOperator: true, signal: controller.signal });
   controller.abort();
   await assert.rejects(result);
   assert.equal(closed, true);
 });
 
-test("admission rewrites only the hostname and forwards the endpoint challenge", async t => {
-  const id = "a".repeat(52);
+test("admission rewrites only the hostname and forwards the challenge", async t => {
+  const id = good.route;
   const label = "b".repeat(32);
   const url = "https://" + id + ".relay.example:4433/echo?q=1";
-  const api = "https://control.example";
+  const api = "https://relay.example";
   const pin = new Uint8Array(32).fill(13);
   t.mock.method(globalThis, "fetch", async (request, init) => {
     assert.equal(request.href, api + "/v1/routes/" + id);
     assert.equal(init.redirect, "error");
     assert.equal(init.headers["Vagus-Challenge"], "token");
-    return new Response(label, {status: 201});
+    return new Response(label, { status: 201 });
   });
-  transport(t, class {
-    closed = Promise.resolve();
-    ready = Promise.resolve();
-    constructor(target, opts) {
-      this.target = target;
-      assert.deepEqual(opts.serverCertificateHashes[0].value, pin);
-    }
-  });
-  const session = await dial(url, {admissionURL: api, certificateHashes: [pin],
-    getChallenge: async endpoint => { assert.equal(endpoint, id); return "token"; }});
-  assert.equal(session.target, url.replace(id, label + "." + id));
+  transport(t, Recording);
+  const session = await dial(url, { relayURL: api, admission: true, certificateHashes: [pin],
+    getChallenge: async endpoint => { assert.equal(endpoint, id); return "token"; } });
+  assert.equal(session.url, url.replace(id, label + "." + id));
 });
 
 test("admission failure and malformed tickets stop before WebTransport", async t => {
-  const options = {admissionURL: "https://control.example"};
-  const url = "https://" + "a".repeat(52) + ".relay.example/echo";
+  const options = { relayURL: "https://relay.example", admission: true, trustRelayOperator: true, certificateHashes: [new Uint8Array(32)] };
+  const url = "https://" + good.route + ".relay.example/echo";
   transport(t, class { constructor() { assert.fail("unexpected dial"); } });
-  const mock = t.mock.method(globalThis, "fetch", async () => new Response(null, {status: 403}));
+  const mock = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 403 }));
   await assert.rejects(dial(url, options), /HTTP 403/);
-  mock.mock.mockImplementation(async () => new Response("other.example", {status: 201}));
+  mock.mock.mockImplementation(async () => new Response("other.example", { status: 201 }));
   await assert.rejects(dial(url, options), /invalid admission response/);
 });
 
 test("invalid getChallenge return values fail before fetch", async t => {
-  const url = "https://" + "a".repeat(52) + ".relay.example/echo";
+  const url = "https://" + good.route + ".relay.example/echo";
   t.mock.method(globalThis, "fetch", async () => { assert.fail("unexpected fetch"); });
   transport(t, class { constructor() { assert.fail("unexpected dial"); } });
   for (const bad of ["", undefined, null, 123, "x".repeat(2049)]) {
     await assert.rejects(
-      dial(url, { admissionURL: "https://control.example", getChallenge: async () => bad }),
+      dial(url, { relayURL: "https://relay.example", admission: true, certificateHashes: [new Uint8Array(32)], getChallenge: async () => bad }),
       TypeError,
     );
   }
+});
+
+test("statement fetches and verifies; fetchStatement is null without one", async t => {
+  const relay = "https://relay.example";
+  const mock = t.mock.method(globalThis, "fetch", async () => new Response(hex(good.statement), { status: 200 }));
+  const st = await statement(relay, good.route, { now: new Date(good.now) });
+  assert.equal(new TextDecoder().decode(st.data), "app data");
+  mock.mock.mockImplementation(async () => new Response(null, { status: 404 }));
+  assert.equal(await fetchStatement(relay, good.route), null);
+  await assert.rejects(statement(relay, good.route), e => e.code === "no-statement");
+  mock.mock.mockImplementation(async () => new Response(new Uint8Array(4097), { status: 200 }));
+  await assert.rejects(fetchStatement(relay, good.route), e => e.code === "malformed");
 });

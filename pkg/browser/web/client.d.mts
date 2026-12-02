@@ -1,12 +1,34 @@
-export type AdmissionOptions = {
-  admissionURL?: string;
-  getChallenge?: (endpoint: string, signal?: AbortSignal) => Promise<string>;
+export type RefusalCode =
+  | "no-statement" | "wrong-route" | "no-valid-leaf" | "malformed"
+  | "no-webtransport" | "no-ed25519";
+export class VagusError extends Error {
+  code: RefusalCode;
+}
+export type Leaf = { sha256: Uint8Array<ArrayBuffer>; notBefore: Date; notAfter: Date };
+export type Statement = {
+  bytes: Uint8Array<ArrayBuffer>;
+  key: Uint8Array<ArrayBuffer>;
+  leaves: Leaf[];
+  data: Uint8Array<ArrayBuffer>;
 };
-export function dial(url: string, options?: AdmissionOptions & {
+export type DialOptions = {
+  relayURL?: string;
+  admission?: boolean;
+  getChallenge?: (route: string, signal?: AbortSignal) => Promise<string>;
+  statement?: Uint8Array<ArrayBuffer>;
   certificateHashes?: Uint8Array<ArrayBuffer>[];
+  trustRelayOperator?: boolean;
   signal?: AbortSignal;
-}): Promise<WebTransport>;
-export function details(admissionURL: string, id: string, options?: {
+  now?: Date;
+};
+export function dial(url: string, options?: DialOptions): Promise<WebTransport>;
+export function fetchStatement(relayURL: string, id: string, options?: {
   signal?: AbortSignal;
 }): Promise<Uint8Array<ArrayBuffer> | null>;
-export function install(options?: AdmissionOptions): void;
+export function statement(relayURL: string, id: string, options?: {
+  signal?: AbortSignal;
+  now?: Date;
+}): Promise<Statement>;
+export function verifyStatement(bytes: Uint8Array<ArrayBuffer>, id: string, now?: Date): Promise<Statement>;
+export function routeID(key: Uint8Array<ArrayBuffer>): Promise<string>;
+export function install(options?: Omit<DialOptions, "signal" | "statement" | "certificateHashes" | "now">): void;

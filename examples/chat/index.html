@@ -51,9 +51,10 @@ function hexBytes(hex) {
 
 try {
   const config = await (await fetch("./config.json")).json();
-  // The relay forwards this session without reading it: the pinned hash is
-  // the room's own certificate, which the relay never holds.
-  const session = await dial(config.url, { certificateHashes: config.hashes.map(hexBytes) });
+  // The relay forwards this session without reading it. dial checks the
+  // statement against the route ID in the URL and pins the leaves it lists:
+  // the room's own, which the relay never holds.
+  const session = await dial(config.url, { statement: hexBytes(config.statement) });
   status.textContent = "Connected to " + config.url + " through the relay.";
   const stream = await session.createBidirectionalStream();
   const writer = stream.writable.getWriter();

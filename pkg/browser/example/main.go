@@ -22,12 +22,12 @@ func main() {
 	form.Call("addEventListener", "submit", js.FuncOf(func(_ js.Value, args []js.Value) any {
 		args[0].Call("preventDefault")
 		url := page.Call("getElementById", "url").Get("value").String()
-		admission := page.Call("getElementById", "admission").Get("value").String()
+		relay := page.Call("getElementById", "relay").Get("value").String()
 		hash := page.Call("getElementById", "pin").Get("value").String()
 		output.Set("textContent", "Connecting…")
 		// Browser promise callbacks need the JavaScript event loop to run.
 		go func() {
-			if err := echo(url, hash, admission); err != nil {
+			if err := echo(url, hash, relay); err != nil {
 				output.Set("textContent", err.Error())
 			} else {
 				output.Set("textContent", "Echo verified on both streams.")
@@ -39,24 +39,18 @@ func main() {
 	select {}
 }
 
-func echo(url, hash, admission string) error {
-	var pins [][32]byte
+func echo(url, hash, relay string) error {
+	opts := browser.Options{RelayURL: relay}
 	if hash != "" {
 		b, err := hex.DecodeString(hash)
 		if err != nil || len(b) != 32 {
 			return errors.New("enter the 64 hex digits of the backend certificate SHA-256")
 		}
-		pins = [][32]byte{[32]byte(b)}
+		opts.CertificateHashes = [][32]byte{[32]byte(b)}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	var session *browser.Session
-	var err error
-	if admission != "" {
-		session, err = browser.DialAdmitted(ctx, url, pins, admission)
-	} else {
-		session, err = browser.Dial(ctx, url, pins)
-	}
+	session, err := browser.Dial(ctx, url, opts)
 	if err != nil {
 		return err
 	}

@@ -1,13 +1,54 @@
-async function admittedURL(url, admissionURL, getChallenge, signal) {
-  const target = new URL(url);
-  const api = new URL(admissionURL);
-  const id = target.hostname.split(".")[0];
-  if (target.protocol !== "https:" || !/^[a-z2-7]{52}$/.test(id) || api.protocol !== "https:" || api.username || api.password) {
-    throw new TypeError("expected an HTTPS admission URL and a stable HTTPS endpoint URL");
+// vagus's browser client: dial a service behind a vagus relay over
+// WebTransport, with the route ID as the pin for the service's certificate.
+//
+// A route ID names an Ed25519 key. The service publishes a statement that key
+// signed, listing its certificates' hashes; dial fetches it from the relay (or
+// takes it from the page), checks it against the route ID, and pins the
+// hashes. The relay delivers the statement but can't forge it, so it can't
+// answer in the service's place. See docs/security.md.
+
+const ROUTE = /^[a-z2-7]{52}$/;
+const MAX_STATEMENT = 4096;
+const MAX_LIFETIME = 14 * 24 * 3600 * 1000;
+const STATEMENT_CONTEXT = new TextEncoder().encode("vagus statement v1\0");
+
+// VagusError is a refusal by name. code is one of:
+//   no-statement    the relay holds no statement for the route, or there is
+//                   no relayURL to fetch one from
+//   wrong-route     the statement isn't signed by the key the route ID names
+//   no-valid-leaf   no certificate the statement lists is valid now
+//   malformed       the statement isn't one
+//   no-webtransport this browser has no WebTransport
+//   no-ed25519      this browser's WebCrypto has no Ed25519 to check with
+export class VagusError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "VagusError";
+    this.code = code;
   }
+}
+
+function relayOrigin(relayURL) {
+  const api = new URL(relayURL);
+  if (api.protocol !== "https:" || api.username || api.password) {
+    throw new TypeError("relayURL must be an HTTPS URL");
+  }
+  return api;
+}
+
+function routeOf(url) {
+  const target = new URL(url);
+  const id = target.hostname.split(".")[0];
+  if (target.protocol !== "https:" || !ROUTE.test(id)) {
+    throw new TypeError("expected an HTTPS URL whose first label is a route ID");
+  }
+  return { target, id };
+}
+
+async function admittedURL(target, id, api, getChallenge, signal) {
   const headers = {};
   if (getChallenge) {
-    // A canceled Wasm dial must also settle if the widget is awaiting user input.
+    // A canceled dial must also settle if the widget is awaiting user input.
     let abort;
     const canceled = new Promise((_, reject) => {
       abort = () => reject(signal.reason);
@@ -29,28 +70,64 @@ async function admittedURL(url, admissionURL, getChallenge, signal) {
   });
   if (response.status !== 201) throw new Error("route admission failed (HTTP " + response.status + ")");
   const label = await response.text();
-  if (!/^[0-9a-f]{32}$/.test(label) || label.length !== 32) throw new Error("invalid admission response");
-  target.hostname = label + "." + target.hostname;
-  return target.href;
+  if (!/^[0-9a-f]{32}$/.test(label)) throw new Error("invalid admission response");
+  const admitted = new URL(target);
+  admitted.hostname = label + "." + admitted.hostname;
+  return admitted.href;
 }
 
-// The URL names the backend's public route. The optional pins authenticate
-// the backend leaf certificate, including when a relay forwards the traffic:
-// any one of them may match, so a backend can rotate its certificate.
-export async function dial(url, { certificateHashes, signal, admissionURL, getChallenge } = {}) {
+// dial opens a WebTransport session to url, https://<route ID>.<domain>/...,
+// and accepts the service only if its certificate is pinned:
+//
+//   - certificateHashes: SHA-256 digests the page already trusts; or else
+//   - statement: the route's statement as bytes (from fetchStatement or the
+//     page's own channel), checked against the route ID; or else
+//   - the statement fetched from relayURL and checked the same way.
+//
+// trustRelayOperator: true dials without a pin when there is none, trusting
+// browser PKI, which the relay's operator controls for its domain. Nothing
+// else does.
+//
+// admission: true asks relayURL for a ticket first (a relay run with
+// -allow-origins); getChallenge supplies its challenge when one is required.
+export async function dial(url, {
+  relayURL, admission = false, getChallenge, statement, certificateHashes,
+  trustRelayOperator = false, signal, now = new Date(),
+} = {}) {
   signal?.throwIfAborted();
-  const options = {};
-  if (certificateHashes !== undefined) {
-    if (!Array.isArray(certificateHashes) || certificateHashes.length === 0 ||
-      certificateHashes.some(h => !(h instanceof Uint8Array) || h.length !== 32)) {
+  if (typeof globalThis.WebTransport !== "function") {
+    throw new VagusError("no-webtransport", "this browser has no WebTransport");
+  }
+  const { target, id } = routeOf(url);
+  const api = relayURL === undefined ? undefined : relayOrigin(relayURL);
+  if ((admission || getChallenge) && !api) throw new TypeError("admission requires relayURL");
+
+  let hashes = certificateHashes;
+  if (hashes !== undefined) {
+    if (!Array.isArray(hashes) || hashes.length === 0 ||
+      hashes.some(h => !(h instanceof Uint8Array) || h.length !== 32)) {
       throw new TypeError("certificateHashes must hold one or more 32-byte SHA-256 digests");
     }
-    options.serverCertificateHashes = certificateHashes.map(value => ({ algorithm: "sha-256", value }));
+  } else if (statement !== undefined || api) {
+    let bytes = statement;
+    if (bytes === undefined) {
+      bytes = await fetchStatement(api.href, id, { signal });
+      if (bytes === null) throw new VagusError("no-statement", "the relay holds no statement for this route");
+    }
+    hashes = (await verifyStatement(bytes, id, now)).leaves.map(l => l.sha256);
+  } else if (!trustRelayOperator) {
+    throw new VagusError("no-statement", "nothing to pin: pass relayURL, statement or certificateHashes, or trustRelayOperator");
   }
-  if (getChallenge && !admissionURL) throw new TypeError("getChallenge requires admissionURL");
-  if (admissionURL) url = await admittedURL(url, admissionURL, getChallenge, signal);
+
+  const options = {};
+  if (hashes) {
+    options.serverCertificateHashes = hashes.map(value => ({ algorithm: "sha-256", value }));
+    // A pinned session never shares a connection another session opened.
+    options.allowPooling = false;
+  }
+  const dialURL = admission ? await admittedURL(target, id, api, getChallenge, signal) : target.href;
   signal?.throwIfAborted();
-  const session = new WebTransport(url, options);
+  const session = new WebTransport(dialURL, options);
   // A handshake failure rejects both ready and closed. Callers await ready here.
   session.closed.catch(() => {});
   const close = () => session.close();
@@ -64,27 +141,214 @@ export async function dial(url, { certificateHashes, signal, admissionURL, getCh
   }
 }
 
-// The details an endpoint last published at the relay whose admission
-// origin is admissionURL: opaque bytes the endpoint signed, or null when the
-// relay holds none for it. The caller verifies them before trusting them.
-export async function details(admissionURL, id, { signal } = {}) {
-  const api = new URL(admissionURL);
-  if (api.protocol !== "https:" || api.username || api.password || !/^[a-z2-7]{52}$/.test(id)) {
-    throw new TypeError("expected an HTTPS admission URL and an endpoint ID");
-  }
-  const response = await fetch(new URL("/v1/details/" + id, api), {
+// fetchStatement reads the statement route id's service last published at the
+// relay at relayURL, as bytes, or null when the relay holds none. Check it
+// with verifyStatement before trusting it.
+export async function fetchStatement(relayURL, id, { signal } = {}) {
+  const api = relayOrigin(relayURL);
+  if (!ROUTE.test(id)) throw new TypeError("expected a route ID");
+  const response = await fetch(new URL("/v1/statements/" + id, api), {
     method: "GET", mode: "cors", credentials: "omit", cache: "no-store",
     redirect: "error", referrerPolicy: "no-referrer", signal,
   });
   if (response.status === 404) return null;
-  if (response.status !== 200) throw new Error("details lookup failed (HTTP " + response.status + ")");
+  if (response.status !== 200) throw new Error("statement lookup failed (HTTP " + response.status + ")");
   const body = new Uint8Array(await response.arrayBuffer());
-  if (body.length === 0 || body.length > 4096) throw new Error("invalid details response");
+  if (body.length === 0 || body.length > MAX_STATEMENT) {
+    throw new VagusError("malformed", "the relay's statement is not one");
+  }
   return body;
 }
 
-// Call once before running a Go or TinyGo Wasm module that imports pkg/browser.
+// statement fetches and checks route id's statement:
+// { bytes, key, leaves: [{ sha256, notBefore, notAfter }], data }, with the
+// leaves valid at now. It rejects with a VagusError by name.
+export async function statement(relayURL, id, { signal, now = new Date() } = {}) {
+  const bytes = await fetchStatement(relayURL, id, { signal });
+  if (bytes === null) throw new VagusError("no-statement", "the relay holds no statement for this route");
+  return verifyStatement(bytes, id, now);
+}
+
+// verifyStatement checks bytes is a statement the key route id names signed,
+// and keeps the leaves valid at now and for less than two weeks: package
+// pin's Verify, with the same test vectors.
+export async function verifyStatement(bytes, id, now = new Date()) {
+  if (!(bytes instanceof Uint8Array) || bytes.length > MAX_STATEMENT) {
+    throw new VagusError("malformed", "a statement is at most 4096 bytes");
+  }
+  let signed, body;
+  try {
+    signed = decodeSigned(bytes);
+    body = decodeStatement(signed.statement);
+  } catch (e) {
+    throw new VagusError("malformed", "not a statement: " + e.message);
+  }
+  if (await routeID(body.key) !== id) throw new VagusError("wrong-route", "the statement is another route's");
+  if (!await verifyEd25519(body.key, signed.signature, concat(STATEMENT_CONTEXT, signed.statement))) {
+    throw new VagusError("wrong-route", "the statement's signature doesn't match the route's key");
+  }
+  const at = now.getTime();
+  const leaves = body.leaves.filter(l =>
+    l.notBefore.getTime() <= at && at < l.notAfter.getTime() &&
+    l.notAfter.getTime() - l.notBefore.getTime() < MAX_LIFETIME);
+  if (leaves.length === 0) throw new VagusError("no-valid-leaf", "no certificate the statement lists is valid now");
+  return { bytes, key: body.key, leaves, data: body.data };
+}
+
+// routeID is the route ID of an Ed25519 public key: lowercase, unpadded
+// base32 of its SHA-256.
+export async function routeID(key) {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", key));
+  const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
+  let out = "", bits = 0, value = 0;
+  for (const b of digest) {
+    value = (value << 8) | b;
+    bits += 8;
+    while (bits >= 5) {
+      out += alphabet[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) out += alphabet[(value << (5 - bits)) & 31];
+  return out;
+}
+
+async function verifyEd25519(key, signature, message) {
+  let k;
+  try {
+    k = await crypto.subtle.importKey("raw", key, { name: "Ed25519" }, false, ["verify"]);
+  } catch (e) {
+    if (e?.name === "NotSupportedError") throw new VagusError("no-ed25519", "this browser can't check Ed25519 signatures");
+    throw new VagusError("malformed", "not an Ed25519 key");
+  }
+  return crypto.subtle.verify("Ed25519", k, signature, message);
+}
+
+function concat(a, b) {
+  const out = new Uint8Array(a.length + b.length);
+  out.set(a);
+  out.set(b, a.length);
+  return out;
+}
+
+// The statement's msgpack, read strictly: maps keyed by name, byte strings,
+// arrays and timestamps (extension -1), each bounded as package pin bounds
+// them. Unknown keys are skipped, as msgp skips them.
+
+function reader(b) {
+  let i = 0;
+  const need = n => { if (i + n > b.length) throw new Error("truncated"); };
+  const u8 = () => { need(1); return b[i++]; };
+  const u16 = () => { need(2); const v = (b[i] << 8) | b[i + 1]; i += 2; return v; };
+  const u32 = () => { need(4); const v = ((b[i] << 24) >>> 0) + (b[i + 1] << 16) + (b[i + 2] << 8) + b[i + 3]; i += 4; return v; };
+  const take = n => { need(n); const v = b.subarray(i, i + n); i += n; return v; };
+  const r = {
+    map() {
+      const t = u8();
+      if (t >= 0x80 && t <= 0x8f) return t & 0x0f;
+      if (t === 0xde) return u16();
+      throw new Error("expected a map");
+    },
+    array(max) {
+      const t = u8();
+      const n = t >= 0x90 && t <= 0x9f ? t & 0x0f : t === 0xdc ? u16() : -1;
+      if (n < 0) throw new Error("expected an array");
+      if (n > max) throw new Error("array over its limit");
+      return n;
+    },
+    key() {
+      const t = u8();
+      const n = t >= 0xa0 && t <= 0xbf ? t & 0x1f : t === 0xd9 ? u8() : -1;
+      if (n < 0 || n > 16) throw new Error("expected a short key");
+      return new TextDecoder().decode(take(n));
+    },
+    bin(max) {
+      const t = u8();
+      if (t === 0xc0) return new Uint8Array(0);
+      const n = t === 0xc4 ? u8() : t === 0xc5 ? u16() : -1;
+      if (n < 0) throw new Error("expected bytes");
+      if (n > max) throw new Error("bytes over their limit");
+      return take(n).slice();
+    },
+    time() {
+      const t = u8();
+      let seconds, nanos = 0;
+      if (t === 0xd6 && u8() === 0xff) seconds = u32();
+      else if (t === 0xd7 && b[i] === 0xff) {
+        i++;
+        const hi = u32(), lo = u32();
+        nanos = hi >>> 2;
+        seconds = (hi & 3) * 2 ** 32 + lo;
+      } else if (t === 0xc7 && u8() === 12 && u8() === 0xff) {
+        nanos = u32();
+        const hi = u32(), lo = u32();
+        seconds = (hi | 0) * 2 ** 32 + lo;
+      } else throw new Error("expected a timestamp");
+      return new Date(seconds * 1000 + Math.floor(nanos / 1e6));
+    },
+    skip() {
+      const t = u8();
+      if (t <= 0x7f || t >= 0xe0 || t === 0xc0 || t === 0xc2 || t === 0xc3) return;
+      if (t >= 0xa0 && t <= 0xbf) return void take(t & 0x1f);
+      if (t >= 0x80 && t <= 0x8f) { for (let n = (t & 0x0f) * 2; n > 0; n--) r.skip(); return; }
+      if (t >= 0x90 && t <= 0x9f) { for (let n = t & 0x0f; n > 0; n--) r.skip(); return; }
+      const fixed = { 0xcc: 1, 0xcd: 2, 0xce: 4, 0xcf: 8, 0xd0: 1, 0xd1: 2, 0xd2: 4, 0xd3: 8, 0xca: 4, 0xcb: 8, 0xd4: 2, 0xd5: 3, 0xd6: 5, 0xd7: 9, 0xd8: 17 }[t];
+      if (fixed) return void take(fixed);
+      if (t === 0xc4 || t === 0xd9) return void take(u8());
+      if (t === 0xc5 || t === 0xda) return void take(u16());
+      if (t === 0xc7) { const n = u8(); return void take(n + 1); }
+      throw new Error("unexpected msgpack type");
+    },
+    end() { if (i !== b.length) throw new Error("trailing bytes"); },
+  };
+  return r;
+}
+
+function decodeSigned(b) {
+  const r = reader(b);
+  const out = { statement: new Uint8Array(0), signature: new Uint8Array(0) };
+  for (let n = r.map(); n > 0; n--) {
+    const k = r.key();
+    if (k === "statement") out.statement = r.bin(3584);
+    else if (k === "signature") out.signature = r.bin(64);
+    else r.skip();
+  }
+  r.end();
+  if (out.signature.length !== 64) throw new Error("no signature");
+  return out;
+}
+
+function decodeStatement(b) {
+  const r = reader(b);
+  const out = { key: new Uint8Array(0), leaves: [], data: new Uint8Array(0) };
+  for (let n = r.map(); n > 0; n--) {
+    const k = r.key();
+    if (k === "key") out.key = r.bin(32);
+    else if (k === "data") out.data = r.bin(2048);
+    else if (k === "leaves") {
+      for (let m = r.array(4); m > 0; m--) {
+        const leaf = {};
+        for (let f = r.map(); f > 0; f--) {
+          const lk = r.key();
+          if (lk === "sha256") leaf.sha256 = r.bin(32);
+          else if (lk === "not_before") leaf.notBefore = r.time();
+          else if (lk === "not_after") leaf.notAfter = r.time();
+          else r.skip();
+        }
+        if (leaf.sha256?.length !== 32 || !leaf.notBefore || !leaf.notAfter) throw new Error("incomplete leaf");
+        out.leaves.push(leaf);
+      }
+    } else r.skip();
+  }
+  r.end();
+  if (out.key.length !== 32 || out.leaves.length === 0) throw new Error("no key or no leaves");
+  return out;
+}
+
+// Call once before running a Go or TinyGo Wasm module that imports
+// pkg/browser. options (relayURL, admission, getChallenge, trustRelayOperator)
+// apply to every dial the module makes, under what it passes itself.
 export function install(options = {}) {
   globalThis.vagusDial = (url, opts) => dial(url, { ...options, ...opts });
-  globalThis.vagusDetails = (admissionURL, id, opts) => details(admissionURL, id, opts);
+  globalThis.vagusFetchStatement = (relayURL, id, opts) => fetchStatement(relayURL, id, opts);
 }

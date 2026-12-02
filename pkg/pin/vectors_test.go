@@ -50,6 +50,9 @@ func makeVectors(t *testing.T) []vector {
 	current := pin.Leaf{SHA256: hash(0xaa), NotBefore: t0, NotAfter: t0.Add(13 * day)}
 	next := pin.Leaf{SHA256: hash(0xbb), NotBefore: t0.Add(7 * day), NotAfter: t0.Add(20 * day)}
 	long := pin.Leaf{SHA256: hash(0xcc), NotBefore: t0, NotAfter: t0.Add(14 * day)}
+	// A keyring's leaves carry nanoseconds, which msgpack writes in a
+	// timestamp's longer form.
+	fine := pin.Leaf{SHA256: hash(0xdd), NotBefore: t0.Add(1500 * time.Millisecond), NotAfter: t0.Add(13*day + 123456789)}
 	sign := func(k ed25519.PrivateKey, data []byte, leaves ...pin.Leaf) []byte {
 		b, err := pin.Sign(k, leaves, data)
 		if err != nil {
@@ -71,6 +74,8 @@ func makeVectors(t *testing.T) []vector {
 		{Name: "current leaf only", Statement: hex.EncodeToString(good), Route: route, Now: at(day), Want: "ok", Hashes: hx(current.SHA256), Data: hex.EncodeToString([]byte("app data"))},
 		{Name: "both leaves", Statement: hex.EncodeToString(good), Route: route, Now: at(10 * day), Want: "ok", Hashes: hx(current.SHA256, next.SHA256), Data: hex.EncodeToString([]byte("app data"))},
 		{Name: "next leaf only", Statement: hex.EncodeToString(good), Route: route, Now: at(15 * day), Want: "ok", Hashes: hx(next.SHA256), Data: hex.EncodeToString([]byte("app data"))},
+		{Name: "sub-second times", Statement: hex.EncodeToString(sign(id, nil, fine)), Route: route, Now: at(2 * time.Second), Want: "ok", Hashes: hx(fine.SHA256)},
+		{Name: "sub-second times, a moment early", Statement: hex.EncodeToString(sign(id, nil, fine)), Route: route, Now: at(time.Second), Want: "no-valid-leaf"},
 		{Name: "every leaf expired", Statement: hex.EncodeToString(good), Route: route, Now: at(21 * day), Want: "no-valid-leaf"},
 		{Name: "not yet valid", Statement: hex.EncodeToString(good), Route: route, Now: at(-day), Want: "no-valid-leaf"},
 		{Name: "a leaf valid for two weeks", Statement: hex.EncodeToString(sign(id, nil, long)), Route: route, Now: at(day), Want: "no-valid-leaf"},

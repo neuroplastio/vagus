@@ -6,6 +6,7 @@ require (
 	github.com/quic-go/quic-go v0.59.0
 	github.com/quic-go/webtransport-go v0.10.0
 	neuroplast.io/vagus/pkg/endpoint v0.0.0
+	neuroplast.io/vagus/pkg/pin v0.0.0
 )
 
 require (
@@ -21,3 +22,5 @@ require (
 
 // The example builds against this checkout's connector.
 replace neuroplast.io/vagus/pkg/endpoint => ../../pkg/endpoint
+
+replace neuroplast.io/vagus/pkg/pin => ../../pkg/pin

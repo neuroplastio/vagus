@@ -5,9 +5,12 @@
 //
 //   - it embeds the connector (pkg/endpoint) and claims its name on the relay;
 //   - it serves WebTransport on a loopback UDP port the connector forwards to,
-//     with a short-lived certificate of its own that the relay never holds;
-//   - it serves the page, which dials the room through the relay with
-//     pkg/browser/web/client.mjs and pins that certificate's hash.
+//     with short-lived leaves its route's key signs (pkg/pin/pintls), which
+//     the relay never holds;
+//   - it publishes their statement to the relay and serves the page, which
+//     dials the room through the relay with pkg/browser/web/client.mjs and
+//     pins the leaves the statement lists, once it has checked the statement
+//     against the route ID.
 //
 // Every browser tab is a separate client and a separate route through the
 // relay. See README.md for how to run it.
@@ -16,14 +19,9 @@ package main
 import (
 	"bufio"
 	"context"
-	"crypto/ecdsa"
 	"crypto/ed25519"
-	"crypto/elliptic"
-	"crypto/rand"
-	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
-	"crypto/x509/pkix"
 	_ "embed"
 	"encoding/hex"
 	"encoding/json"
@@ -32,7 +30,6 @@ import (
 	"flag"
 	"fmt"
 	"log/slog"
-	"math/big"
 	"net"
 	"net/http"
 	"os"
@@ -45,6 +42,7 @@ import (
 	"github.com/quic-go/quic-go/http3"
 	"github.com/quic-go/webtransport-go"
 	"neuroplast.io/vagus/pkg/endpoint"
+	"neuroplast.io/vagus/pkg/pin/pintls"
 )
 
 //go:embed index.html
@@ -82,10 +80,11 @@ func run(ctx context.Context) error {
 	id := endpoint.RouteID(signer.Public().(ed25519.PublicKey))
 	name := id + "." + *domain
 
-	// The service's own certificate. A browser accepts a pinned certificate
-	// only if it is ECDSA and valid for 14 days or less.
-	cert, hash, err := pinnedCertificate(name, 10*24*time.Hour)
-	if err != nil {
+	// The service's own leaves, signed by the route's key. A browser accepts
+	// a pinned certificate only if it is ECDSA and valid for under 14 days,
+	// so the keyring rotates them.
+	leaves := pintls.NewKeyring(signer)
+	if _, err := leaves.Rotate(time.Now()); err != nil {
 		return err
 	}
 
@@ -97,7 +96,7 @@ func run(ctx context.Context) error {
 	defer func() { _ = udp.Close() }()
 	origin := "http://" + *listen
 	room := newRoom()
-	wt := newWebTransport(cert, origin, room)
+	wt := newWebTransport(leaves, origin, room)
 	go func() { _ = wt.Serve(udp) }()
 	defer func() { _ = wt.Close() }()
 
@@ -123,15 +122,44 @@ func run(ctx context.Context) error {
 	forwarded := make(chan error, 1)
 	go func() { forwarded <- ep.ForwardUDP(ctx, udp.LocalAddr().(*net.UDPAddr)) }()
 
-	// The page, and what it needs to dial: the room's URL through the relay
-	// and the hash to pin.
-	config, err := json.Marshal(map[string]any{
-		"url":    fmt.Sprintf("https://%s:%d/chat", name, *publicPort),
-		"hashes": []string{hex.EncodeToString(hash[:])},
-	})
-	if err != nil {
-		return err
+	// The statement goes to the relay, which serves it to any page, and to
+	// this page in its config: either way the page checks it itself.
+	var statement sync.Map
+	publish := func() error {
+		st, err := leaves.Statement(nil)
+		if err != nil {
+			return err
+		}
+		statement.Store("current", st)
+		c, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		return ep.Publish(c, st)
 	}
+	if err := publish(); err != nil {
+		return fmt.Errorf("publish statement: %w", err)
+	}
+	rotated := make(chan error, 1)
+	go func() {
+		tick := time.NewTicker(time.Hour)
+		defer tick.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-tick.C:
+				if changed, err := leaves.Rotate(now); err != nil {
+					rotated <- err
+					return
+				} else if changed {
+					if err := publish(); err != nil {
+						rotated <- err
+						return
+					}
+				}
+			}
+		}
+	}()
+	url := fmt.Sprintf("https://%s:%d/chat", name, *publicPort)
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -142,6 +170,12 @@ func run(ctx context.Context) error {
 		_, _ = w.Write(module)
 	})
 	mux.HandleFunc("GET /config.json", func(w http.ResponseWriter, _ *http.Request) {
+		st, _ := statement.Load("current")
+		config, err := json.Marshal(map[string]any{"url": url, "statement": hex.EncodeToString(st.([]byte))})
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_, _ = w.Write(config)
@@ -158,6 +192,8 @@ func run(ctx context.Context) error {
 		return nil
 	case err := <-forwarded:
 		return fmt.Errorf("relay link: %w", err)
+	case err := <-rotated:
+		return fmt.Errorf("rotate leaves: %w", err)
 	case err := <-served:
 		return err
 	}
@@ -183,33 +219,13 @@ func readIdentity(path string) (ed25519.PrivateKey, error) {
 	return signer, nil
 }
 
-func pinnedCertificate(name string, lifetime time.Duration) (*tls.Certificate, [32]byte, error) {
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
-	if err != nil {
-		return nil, [32]byte{}, err
-	}
-	now := time.Now()
-	tmpl := &x509.Certificate{
-		SerialNumber: big.NewInt(now.UnixNano()),
-		Subject:      pkix.Name{CommonName: name},
-		DNSNames:     []string{name},
-		NotBefore:    now.Add(-time.Minute),
-		NotAfter:     now.Add(lifetime),
-		KeyUsage:     x509.KeyUsageDigitalSignature,
-		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
-	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
-	if err != nil {
-		return nil, [32]byte{}, err
-	}
-	return &tls.Certificate{Certificate: [][]byte{der}, PrivateKey: key}, sha256.Sum256(der), nil
-}
-
-func newWebTransport(cert *tls.Certificate, origin string, r *room) *webtransport.Server {
+func newWebTransport(leaves *pintls.Keyring, origin string, r *room) *webtransport.Server {
 	h3 := &http3.Server{TLSConfig: &tls.Config{
-		Certificates: []tls.Certificate{*cert},
-		NextProtos:   []string{http3.NextProtoH3},
-		MinVersion:   tls.VersionTLS13,
+		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+			return leaves.Certificate(time.Now()), nil
+		},
+		NextProtos: []string{http3.NextProtoH3},
+		MinVersion: tls.VersionTLS13,
 	}}
 	webtransport.ConfigureHTTP3Server(h3)
 	s := &webtransport.Server{
