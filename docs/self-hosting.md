@@ -310,7 +310,9 @@ service's certificate. The relay serves the statement browsers will check:
 
 ```sh
 curl -fsS "https://control.relay.example.com/v1/statements/$id" | wc -c
-``` If it times out, check in this order: the connector logged
+```
+
+If it times out, check in this order: the connector logged
 `admitted`, UDP 443 reaches the relay, `$id.relay.example.com` resolves to it,
 and the client sends that name (without Encrypted ClientHello). The
 [local setup guide](local-setup.md#troubleshooting) has more.
