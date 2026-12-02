@@ -14,6 +14,7 @@ export type Statement = {
   data: Uint8Array<ArrayBuffer>;
 };
 export type DialOptions = {
+  routeID?: string;
   relayURL?: string;
   admission?: boolean;
   getChallenge?: (route: string, signal?: AbortSignal) => Promise<string>;
@@ -40,4 +41,4 @@ export function statement(relayURL: string, id: string, options?: {
 }): Promise<Statement>;
 export function verifyStatement(bytes: Uint8Array<ArrayBuffer>, id: string, now?: Date): Promise<Statement>;
 export function routeID(key: Uint8Array<ArrayBuffer>): Promise<string>;
-export function install(options?: Omit<DialOptions, "signal" | "pass" | "signAdmission" | "clearanceKey" | "onClearance" | "ticket" | "statement" | "certificateHashes" | "now">): void;
+export function install(options?: Omit<DialOptions, "routeID" | "signal" | "pass" | "signAdmission" | "clearanceKey" | "onClearance" | "ticket" | "statement" | "certificateHashes" | "now">): void;

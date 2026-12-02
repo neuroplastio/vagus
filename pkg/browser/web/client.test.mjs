@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { dial, fetchStatement, routeID, statement, ticket, verifyStatement, VagusError } from "./client.mjs";
+import { dial, fetchStatement, install, routeID, statement, ticket, verifyStatement, VagusError } from "./client.mjs";
 
 // The vectors package pin's Go tests check: both must agree on every one.
 const vectors = JSON.parse(readFileSync(new URL("../../pin/testdata/vectors.json", import.meta.url)));
@@ -339,4 +339,64 @@ test("an aborted signal stops ticket and fetchStatement before any request", asy
   await assert.rejects(fetchStatement("https://relay.example", good.route, { signal: aborted }), { name: "AbortError" });
   assert.equal(fetched.mock.callCount(), 0);
   assert.equal(challenged, false);
+});
+
+test("a direct dial takes routeID and any HTTPS URL, pinned the same way", async t => {
+  transport(t, Recording);
+  t.mock.method(globalThis, "fetch", async () => assert.fail("unexpected fetch"));
+  for (const url of ["https://192.168.1.20:8733/plx", "https://[fd12::5]:8733/plx", "https://box.lan/"]) {
+    const session = await dial(url, { routeID: good.route, statement: hex(good.statement), now: new Date(good.now) });
+    assert.equal(session.url, new URL(url).href);
+    assert.deepEqual(session.options.serverCertificateHashes, [{ algorithm: "sha-256", value: hex(good.hashes[0]) }]);
+  }
+  const pin = new Uint8Array(32).fill(7);
+  const session = await dial("https://10.0.0.2:8733/", { routeID: good.route, certificateHashes: [pin] });
+  assert.deepEqual(session.options.serverCertificateHashes, [{ algorithm: "sha-256", value: pin }]);
+});
+
+test("a direct dial refuses the relay's options, a bad route and no pin", async t => {
+  transport(t, class { constructor() { assert.fail("unexpected dial"); } });
+  t.mock.method(globalThis, "fetch", async () => assert.fail("unexpected fetch"));
+  const url = "https://192.168.1.20:8733/plx";
+  const pinned = { routeID: good.route, certificateHashes: [new Uint8Array(32)] };
+  for (const extra of [
+    { relayURL: "https://relay.example" }, { admission: true }, { ticket: "b".repeat(32) }, { trustRelayOperator: true },
+  ]) {
+    await assert.rejects(dial(url, { ...pinned, ...extra }), TypeError);
+  }
+  for (const bad of ["", "abc", good.route.toUpperCase(), 7]) {
+    await assert.rejects(dial(url, { ...pinned, routeID: bad }), TypeError);
+  }
+  await assert.rejects(dial("http://192.168.1.20:8733/", pinned), TypeError);
+  await assert.rejects(dial(url, { routeID: good.route }), e => e instanceof VagusError && e.code === "no-statement");
+  const other = vectors.find(v => v.want === "wrong-route");
+  await assert.rejects(dial(url, { routeID: good.route, statement: hex(other.statement), now: new Date(other.now) }),
+    e => e instanceof VagusError && e.code === "wrong-route");
+});
+
+test("getChallenge without admission is unused, relay or none", async t => {
+  transport(t, Recording);
+  t.mock.method(globalThis, "fetch", async () => assert.fail("unexpected fetch"));
+  const getChallenge = async () => assert.fail("unexpected challenge");
+  const pin = new Uint8Array(32).fill(3);
+  const session = await dial("https://" + good.route + ".localhost:8733/plx", { getChallenge, certificateHashes: [pin] });
+  assert.equal(session.options.serverCertificateHashes.length, 1);
+  await assert.rejects(dial("https://" + good.route + ".localhost/", { admission: true, certificateHashes: [pin] }), /requires relayURL/);
+});
+
+test("install's relay options apply to relay dials, never to a direct one", async t => {
+  transport(t, Recording);
+  t.mock.method(globalThis, "fetch", async () => assert.fail("unexpected fetch"));
+  const saved = { dial: globalThis.vagusDial, fetch: globalThis.vagusFetchStatement, ticket: globalThis.vagusTicket };
+  t.after(() => {
+    globalThis.vagusDial = saved.dial;
+    globalThis.vagusFetchStatement = saved.fetch;
+    globalThis.vagusTicket = saved.ticket;
+  });
+  install({ relayURL: "https://relay.example", admission: true, trustRelayOperator: true, getChallenge: async () => "token" });
+  const pin = new Uint8Array(32).fill(5);
+  const session = await globalThis.vagusDial("https://192.168.1.20:8733/plx", { routeID: good.route, certificateHashes: [pin] });
+  assert.equal(session.url, "https://192.168.1.20:8733/plx");
+  await assert.rejects(globalThis.vagusDial("https://" + good.route + ".relay.example/", { certificateHashes: [pin] }),
+    /unexpected fetch/);
 });

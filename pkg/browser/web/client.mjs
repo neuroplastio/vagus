@@ -73,6 +73,14 @@ function routeOf(url) {
   return { target, id };
 }
 
+// directRoute is a direct dial's URL and the route ID it names apart from it.
+function directRoute(url, route) {
+  const target = new URL(url);
+  if (target.protocol !== "https:") throw new TypeError("expected an HTTPS URL");
+  if (typeof route !== "string" || !ROUTE.test(route)) throw new TypeError("routeID must be a route ID");
+  return { target, id: route };
+}
+
 function withTicket(target, label) {
   const admitted = new URL(target);
   admitted.hostname = label + "." + admitted.hostname;
@@ -241,7 +249,9 @@ async function admit(relayURL, url, { pass, signAdmission, getChallenge, clearan
 }
 
 // dial opens a WebTransport session to url, https://<route ID>.<domain>/...,
-// and accepts the service only if its certificate is pinned:
+// or, with routeID, straight to the service at any HTTPS URL, an IP literal
+// on the LAN among them. It accepts the service only if its certificate is
+// pinned:
 //
 //   - certificateHashes: SHA-256 digests the page already trusts; or else
 //   - statement: the route's statement as bytes (from fetchStatement or the
@@ -256,17 +266,24 @@ async function admit(relayURL, url, { pass, signAdmission, getChallenge, clearan
 // -allow-origins); pass and signAdmission, the route's pass, skip its challenge, and
 // getChallenge supplies it when one is required (see ticket). A ticket from
 // ticket() is dialed with instead of asking for one.
+//
+// routeID, set for a direct dial, names the route url reaches without a
+// relay: its statement or certificateHashes pin it, and relayURL, admission,
+// ticket and trustRelayOperator are refused with it.
 export async function dial(url, {
-  relayURL, admission = false, getChallenge, pass, signAdmission, clearanceKey, onClearance, ticket: label, statement, certificateHashes,
-  trustRelayOperator = false, signal, now = new Date(),
+  routeID: route, relayURL, admission = false, getChallenge, pass, signAdmission, clearanceKey, onClearance, ticket: label, statement,
+  certificateHashes, trustRelayOperator = false, signal, now = new Date(),
 } = {}) {
   signal?.throwIfAborted();
   if (typeof globalThis.WebTransport !== "function") {
     throw new VagusError("no-webtransport", "this browser has no WebTransport");
   }
-  const { target, id } = routeOf(url);
+  if (route !== undefined && (relayURL !== undefined || admission || label !== undefined || trustRelayOperator)) {
+    throw new TypeError("routeID is for direct dials: drop relayURL, admission, ticket and trustRelayOperator");
+  }
+  const { target, id } = route === undefined ? routeOf(url) : directRoute(url, route);
   const api = relayURL === undefined ? undefined : relayOrigin(relayURL);
-  if ((admission || getChallenge) && !api) throw new TypeError("admission requires relayURL");
+  if (admission && !api) throw new TypeError("admission requires relayURL");
   if (label !== undefined && (admission || !TICKET.test(label))) {
     throw new TypeError("ticket must be a label from ticket(), without admission");
   }
@@ -289,7 +306,9 @@ export async function dial(url, {
     }
     hashes = (await verifyStatement(bytes, id, now)).leaves.map(l => l.sha256);
   } else if (!trustRelayOperator) {
-    throw new VagusError("no-statement", "nothing to pin: pass relayURL, statement or certificateHashes, or trustRelayOperator");
+    throw new VagusError("no-statement", route === undefined
+      ? "nothing to pin: pass relayURL, statement or certificateHashes, or trustRelayOperator"
+      : "nothing to pin: pass statement or certificateHashes");
   }
 
   const options = {};
@@ -552,9 +571,10 @@ function decodeStatement(b) {
 
 // Call once before running a Go or TinyGo Wasm module that imports
 // pkg/browser. options (relayURL, admission, getChallenge, trustRelayOperator)
-// apply to every dial the module makes, under what it passes itself.
+// apply to every dial through a relay the module makes, under what it passes
+// itself. A direct dial, with routeID, takes none of them.
 export function install(options = {}) {
-  globalThis.vagusDial = (url, opts) => dial(url, { ...options, ...opts });
+  globalThis.vagusDial = (url, opts) => dial(url, opts?.routeID !== undefined ? opts : { ...options, ...opts });
   globalThis.vagusFetchStatement = (relayURL, id, opts) => fetchStatement(relayURL, id, opts);
   globalThis.vagusTicket = (relayURL, url, opts) =>
     admit(relayURL, url, { getChallenge: options.getChallenge, ...opts });

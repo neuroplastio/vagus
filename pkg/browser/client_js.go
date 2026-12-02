@@ -81,6 +81,12 @@ var refusals = map[string]error{
 // TrustRelayOperator is set: then it trusts browser PKI, which the relay's
 // operator controls for its domain.
 type Options struct {
+	// RouteID, set for a direct dial, names the route the URL reaches
+	// without a relay, such as https://192.168.1.20:8733/ on the LAN.
+	// Statement or CertificateHashes pins it; RelayURL, Admission and
+	// TrustRelayOperator are refused with it, and there is no WebSocket
+	// fallback.
+	RouteID string
 	// RelayURL is the relay's HTTPS origin, such as https://relay.example.
 	RelayURL string
 	// Admission asks RelayURL for a ticket first, for a relay run with
@@ -142,8 +148,8 @@ var errNotInstalled = errors.New("browser: call install() from web/client.mjs be
 // Done is closed when the session ends, closed by either side or lost.
 func (s *Session) Done() <-chan struct{} { return s.done }
 
-// Dial opens a session to url, https://<route ID>.<domain>/..., pinned as
-// opts says. It checks a statement here, in Go, and hands the browser only
+// Dial opens a session to url, https://<route ID>.<domain>/..., or with
+// opts.RouteID any https:// URL dialed directly, pinned as opts says. It checks a statement here, in Go, and hands the browser only
 // the verified hashes. Unless opts.WebTransportOnly, when the statement lists
 // Noise keys and opts names the relay, it also tries a WebSocket through the
 // relay once WebTransport has failed or had 1.5 seconds, and returns the
@@ -157,6 +163,17 @@ func Dial(ctx context.Context, url string, opts Options) (*Session, error) {
 	}
 	if js.Global().Get("vagusDial").Type() != js.TypeFunction {
 		return nil, errNotInstalled
+	}
+	if opts.RouteID != "" {
+		if opts.RelayURL != "" || opts.Admission || opts.TrustRelayOperator {
+			return nil, errors.New("browser: RouteID is for direct dials: drop RelayURL, Admission and TrustRelayOperator")
+		}
+		if !isRouteID(opts.RouteID) {
+			return nil, errors.New("browser: RouteID is not a route ID")
+		}
+		if _, err := httpsURL(url); err != nil {
+			return nil, err
+		}
 	}
 	// A ticket comes with the route's statement, so admission goes first. A
 	// challenge the page answers takes as long as the person does: the
@@ -179,16 +196,19 @@ func Dial(ctx context.Context, url string, opts Options) (*Session, error) {
 	var route string
 	hashes := opts.CertificateHashes
 	if len(hashes) == 0 && (opts.Statement != nil || opts.RelayURL != "") {
-		var err error
-		route, err = routeOf(url)
-		if err != nil {
-			return nil, err
+		route = opts.RouteID
+		if route == "" {
+			var err error
+			if route, err = routeOf(url); err != nil {
+				return nil, err
+			}
 		}
 		statement := opts.Statement
 		if statement == nil {
 			statement = admitted
 		}
 		if statement == nil {
+			var err error
 			if statement, err = FetchStatement(ctx, opts.RelayURL, route); err != nil {
 				return nil, err
 			}
@@ -399,6 +419,9 @@ func dialWebTransport(ctx context.Context, url string, opts Options, hashes [][3
 	controller := js.Global().Get("AbortController").New()
 	o := js.Global().Get("Object").New()
 	o.Set("signal", controller.Get("signal"))
+	if opts.RouteID != "" {
+		o.Set("routeID", opts.RouteID)
+	}
 	if opts.RelayURL != "" {
 		o.Set("relayURL", opts.RelayURL)
 	}
@@ -441,15 +464,30 @@ func dialWebTransport(ctx context.Context, url string, opts Options, hashes [][3
 
 // routeOf is the route ID url names: its host's first label.
 func routeOf(rawURL string) (string, error) {
-	u, err := url.Parse(rawURL)
-	if err != nil || u.Scheme != "https" || u.User != nil {
-		return "", errors.New("browser: expected an https:// URL")
+	u, err := httpsURL(rawURL)
+	if err != nil {
+		return "", err
 	}
 	route, _, _ := strings.Cut(u.Hostname(), ".")
-	if len(route) != 52 || strings.Trim(route, "abcdefghijklmnopqrstuvwxyz234567") != "" {
+	if !isRouteID(route) {
 		return "", errors.New("browser: the URL's first label is not a route ID")
 	}
 	return route, nil
+}
+
+// httpsURL parses an https:// URL without user info.
+func httpsURL(rawURL string) (*url.URL, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || u.User != nil {
+		return nil, errors.New("browser: expected an https:// URL")
+	}
+	return u, nil
+}
+
+// isRouteID reports whether s is a route ID: 52 characters of lowercase,
+// unpadded base32.
+func isRouteID(s string) bool {
+	return len(s) == 52 && strings.Trim(s, "abcdefghijklmnopqrstuvwxyz234567") == ""
 }
 
 // OpenStream opens an independent, ordered bidirectional byte stream.

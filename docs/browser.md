@@ -53,6 +53,8 @@ Refusals reject with a `VagusError` whose `code` identifies the cause:
 
 In TinyGo and Go Wasm, `pkg/browser` verifies statements in Go using `pkg/pin` and passes only verified hashes to `client.mjs`. It returns `pin.ErrWrongRoute`, `pin.ErrNoValidLeaf`, `browser.ErrNoStatement`, `browser.ErrNoWebTransport`, and `browser.ErrNoHashPinning`. Both the Go and JavaScript verifiers pass the same shared test vectors (`pkg/pin/testdata/vectors.json`).
 
+**Direct dials:** A page that can reach the service without the relay, such as on the same LAN, passes the route ID as `routeID` (Go: `Options.RouteID`) and dials any HTTPS URL, IP literals included: `https://192.168.1.20:8733/`. The route ID then comes from `routeID`, not the URL's first label. A direct dial pins with `certificateHashes` or `statement` only. It refuses `relayURL`, `admission`, `ticket` and `trustRelayOperator`, takes none of `install`'s defaults, and never falls back to a WebSocket.
+
 **Hash-pinning probe:** Browsers silently ignore unrecognized WebIDL dictionary fields, so a browser with `WebTransport` but without `serverCertificateHashes` (such as Firefox 114 to 124, including ESR 115) would silently dial with Web PKI. Before the first pinned dial per page, `dial` probes whether `WebTransport` reads `serverCertificateHashes` and refuses with `no-hash-pinning` if not. On supported browsers, the probe opens no connection. On unsupported browsers, it briefly constructs and closes a session to `hash-pinning-probe.invalid`, which may emit a CSP violation report under strict `connect-src` rules. Expect this report from older browsers and do not allowlist that hostname.
 
 **Minimum browser versions:**
@@ -113,6 +115,7 @@ export type Statement = {
   leaves: { sha256: Uint8Array; notBefore: Date; notAfter: Date }[];
 };
 export type DialOptions = {
+  routeID?: string;              // a direct dial: the route url reaches without a relay
   relayURL?: string;             // the relay's HTTPS origin
   admission?: boolean;           // ask relayURL for a ticket first
   getChallenge?: (route: string, signal?: AbortSignal) => Promise<string>;
@@ -166,7 +169,7 @@ Load `client.mjs` and call `install()` before running the Wasm module:
 </script>
 ```
 
-Options passed to `install` (`relayURL`, `admission`, `getChallenge`, `trustRelayOperator`) act as defaults for every `browser.Dial` call and are overridden by options passed in Go.
+Options passed to `install` (`relayURL`, `admission`, `getChallenge`, `trustRelayOperator`) act as defaults for every `browser.Dial` call through a relay and are overridden by options passed in Go. A direct dial (`RouteID`) takes none of them.
 
 ```go
 session, err := browser.Dial(ctx, "https://"+routeID+".relay.example.com/echo", browser.Options{
@@ -183,6 +186,7 @@ stream, err := session.OpenStream()
 
 ```go
 type Options struct {
+	RouteID            string     // a direct dial: the route the URL reaches without a relay
 	RelayURL           string     // the relay's HTTPS origin
 	Admission          bool       // ask RelayURL for a ticket first
 	Pass               []byte     // the route's pass: no challenge
