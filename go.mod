@@ -8,7 +8,7 @@ require (
 	golang.org/x/crypto v0.59.0
 	neuroplast.io/vagus/pkg/connector v0.0.0-20261202122948-6a354a4473f3
 	neuroplast.io/vagus/pkg/handoff v0.0.0-20261202092555-0d0be2a1c384
-	neuroplast.io/vagus/pkg/pin v0.0.0-20261202115416-f9b00eb539b8
+	neuroplast.io/vagus/pkg/pin v0.0.0-20261202130923-1fbd760df24a
 	neuroplast.io/vagus/pkg/session v0.0.0-20261202122948-6a354a4473f3
 )
 
