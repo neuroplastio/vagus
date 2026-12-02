@@ -54,6 +54,7 @@ func (p packet) release() {
 }
 
 type connector struct {
+	conn     *quic.Conn
 	outbound chan packet
 	// statement is what the endpoint last published, nil before it has.
 	statement atomic.Pointer[[]byte]
@@ -237,24 +238,33 @@ func (r *router) hold(ctx context.Context, c *quic.Conn) {
 		slog.Debug("admission failed", "error", withoutAddresses(err))
 		return
 	}
+	// The newest link to prove a route's key holds the route: a connector
+	// that restarted takes it back from its own dead link at once, instead
+	// of waiting out that link's idle timeout. The older link is told why.
 	r.mu.Lock()
-	if r.endpoints[id] != nil {
-		r.mu.Unlock()
-		_ = c.CloseWithError(protocol.CodeRouteHeld, "route held")
-		return
-	}
-	if len(r.endpoints) >= maxEndpoints {
+	old := r.endpoints[id]
+	if old == nil && len(r.endpoints) >= maxEndpoints {
 		r.mu.Unlock()
 		_ = c.CloseWithError(protocol.CodeFull, "relay full")
 		return
 	}
-	attached := &connector{outbound: make(chan packet, 128)}
+	attached := &connector{conn: c, outbound: make(chan packet, 128)}
+	if old != nil {
+		// Signed by the same key, so still the route's until this link
+		// publishes its own.
+		attached.statement.Store(old.statement.Load())
+	}
 	r.endpoints[id] = attached
 	r.mu.Unlock()
+	if old != nil {
+		_ = old.conn.CloseWithError(protocol.CodeReplaced, "route taken over")
+	}
 	defer func() {
 		r.mu.Lock()
 		defer r.mu.Unlock()
-		delete(r.endpoints, id)
+		if r.endpoints[id] == attached {
+			delete(r.endpoints, id)
+		}
 		if r.issuer != nil {
 			for label, t := range r.issuer.tickets {
 				if t.endpoint == attached {

@@ -237,6 +237,8 @@ ProtectHome=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 Restart=always
 RestartSec=2s
+# Another connector with this identity took the route over: stay stopped.
+RestartPreventExitStatus=3
 
 [Install]
 WantedBy=multi-user.target
@@ -252,7 +254,9 @@ It logs `admitted <route-id>` once the relay holds its name, and publishes
 the statement for its leaves. `/var/lib/vagus` then holds `cert.pem` and
 `key.pem`, the leaf your service presents, and `keyring.msgp`, every leaf the
 connector keeps. A connector exits when its link drops; systemd restarts it,
-and it claims the same name again. A Go service can embed the connector and
+and it claims the same name again at once, taking the route over from its
+own dead link. If another connector with the same identity takes the route
+over, this one exits with status 3 and stays stopped. A Go service can embed the connector and
 the keyring instead: see [Go integration](go-integration.md).
 
 ## 7. The service's certificate

@@ -96,9 +96,29 @@ func TestStatementsAndHeldRoutes(t *testing.T) {
 	if err := e.Publish(ctx, make([]byte, endpoint.MaxStatement+1)); err == nil {
 		t.Fatal("oversize statement published")
 	}
-	if _, err := endpoint.Dial(ctx, control.LocalAddr().String(), cfg, key, endpoint.ModeStream); !errors.Is(err, endpoint.ErrRouteHeld) {
-		t.Fatalf("a second link: %v", err)
+	// A newer link proving the same key takes the route over. The older
+	// link is told why, and the route keeps its statement throughout.
+	_, served := get()
+	newer, err := endpoint.Dial(ctx, control.LocalAddr().String(), cfg, key, endpoint.ModeStream)
+	if err != nil {
+		t.Fatalf("a newer link: %v", err)
 	}
+	select {
+	case <-e.Done():
+	case <-ctx.Done():
+		t.Fatal("the older link kept the route")
+	}
+	if !errors.Is(e.Err(), endpoint.ErrReplaced) {
+		t.Fatalf("the older link ended with %v", e.Err())
+	}
+	// The older link's cleanup must leave the newer one's route alone.
+	for range 10 {
+		if code, body := get(); code != http.StatusOK || body != served {
+			t.Fatalf("after the takeover: %d", code)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	e = newer
 	if e.RTT() <= 0 {
 		t.Fatal("no RTT")
 	}

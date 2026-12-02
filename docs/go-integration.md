@@ -56,7 +56,7 @@ func Dial(
 
 func Probe(ctx context.Context, address string, config *tls.Config) (time.Duration, error)
 
-var ErrRouteHeld, ErrRelayFull, ErrStatementRefused error
+var ErrReplaced, ErrRelayFull, ErrStatementRefused error
 const MaxStatement = 4096
 
 type Endpoint struct { /* unexported fields */ }
@@ -76,10 +76,10 @@ func (e *Endpoint) Close() error
   - `signer`: Non-nil `crypto.Signer` whose public key is an `ed25519.PublicKey` (for example an `ed25519.PrivateKey` or HSM-backed signer).
   - `mode`: `endpoint.ModeStream` or `endpoint.ModeDatagram`.
   - The caller is responsible for calling `e.Close()`.
-  - Returns `ErrRouteHeld` when the relay already holds a link for this key (an earlier link, until the relay times it out), and `ErrRelayFull` when it serves no more endpoints.
+  - Takes the route over from any link the relay already holds for this key, such as your own from before a restart, which the relay would otherwise keep until it timed out. Returns `ErrRelayFull` when the relay serves no more endpoints.
 - **`Probe`:** Times one admission exchange with a relay without claiming a route, for ranking sites before registering.
 - **`Publish`:** Replaces the statement the relay serves for this route at `GET /v1/statements/<route-id>` on its HTTPS listener, at most `MaxStatement` bytes: `Keyring.Statement` from [`pin/pintls`](#pinning-your-services-certificate). It must be signed by this endpoint's key, or `Publish` returns `ErrStatementRefused`, and the relay refuses it too. Publish again after a reconnect and whenever the keyring rotates.
-- **`Done` / `Err` / `RTT`:** `Done` is closed when the link ends, `Err` says why, and `RTT` is the link's smoothed round-trip time.
+- **`Done` / `Err` / `RTT`:** `Done` is closed when the link ends, `Err` says why, and `RTT` is the link's smoothed round-trip time. `Err` is `ErrReplaced` when a newer link proved the same key and took the route over: another connector runs with this identity. Don't dial again on `ErrReplaced`, or the two connectors take the route from each other for ever; stop, and report it.
 - **`ForwardUDP`:**
   - Call **once** per `*Endpoint`.
   - `backend` must be a concrete `*net.UDPAddr` with a non-unspecified IP and non-zero port.

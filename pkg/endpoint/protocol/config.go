@@ -15,10 +15,13 @@ const MaxStatement = 4096
 
 // Application error codes a relay closes an endpoint's link with.
 const (
-	// CodeRouteHeld: the relay already holds a link for this route ID.
-	CodeRouteHeld quic.ApplicationErrorCode = 2
+	// Code 2 is retired: it refused a second link for a held route.
+
 	// CodeFull: the relay holds as many endpoints as it serves.
 	CodeFull quic.ApplicationErrorCode = 3
+	// CodeReplaced: a newer link proved the same route's key, and the relay
+	// moved the route to it.
+	CodeReplaced quic.ApplicationErrorCode = 4
 )
 
 // CodeBadStatement is the stream error a relay refuses a published statement

@@ -28,6 +28,11 @@ func main() {
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil && ctx.Err() == nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, err)
+		if errors.Is(err, endpoint.ErrReplaced) {
+			// A supervisor that restarted on this would take the route back
+			// from the other connector, and it back again.
+			os.Exit(3)
+		}
 		os.Exit(1)
 	}
 }
@@ -210,7 +215,7 @@ func connect(ctx context.Context, args []string) error {
 		}
 	}()
 	err = ep.ForwardUDP(ctx, addr)
-	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) {
+	if cause := context.Cause(ctx); cause != nil && !errors.Is(cause, context.Canceled) && !errors.Is(ep.Err(), endpoint.ErrReplaced) {
 		return cause
 	}
 	return err

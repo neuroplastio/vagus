@@ -86,7 +86,7 @@ Details of each step:
 
    Binding the signature to the TLS exporter prevents replay and cross-connection relay attacks and commits both sides to the negotiated framing mode.
 4. **proof:** The connector signs the transcript with pure Ed25519 (`crypto.Hash(0)`).
-5. **admitted:** The relay verifies the signature, derives `RouteID(key)` and registers the endpoint. If another connector holds that route ID, it closes the connection with application error 2 instead; if it holds as many endpoints as it serves, with error 3. `endpoint.Dial` returns `ErrRouteHeld` and `ErrRelayFull` for them.
+5. **admitted:** The relay verifies the signature, derives `RouteID(key)` and registers the endpoint. If another link holds that route ID, the relay moves the route to the new link and closes the older one with application error 4 (the newest link wins; error 2, which refused the new link, is retired). If the relay holds as many endpoints as it serves, it closes the new link with error 3. `endpoint.Dial` returns `ErrRelayFull` for error 3, and `Endpoint.Err` is `ErrReplaced` on a link closed with error 4.
 
 ### Statements
 

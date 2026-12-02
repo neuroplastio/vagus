@@ -169,7 +169,7 @@ Select the tunnel mode on `vagus connect` with `-mode`:
 
 - **No built-in reconnect loop:** When the held control connection drops or encounters a fatal write error, `vagus connect` exits with a non-zero status and the relay immediately removes the endpoint and all of its active routes.
 - **Supervise with a service manager:** Run both `relay` and `connect` under systemd (or another supervisor) with automatic restarts. Because `connect` reads a persistent `-identity` file, it reclaims the exact same `<route-id>.<domain>` hostname upon reconnecting.
-- **Single active connector per route ID:** The relay rejects a second concurrent connection claiming an already-admitted route ID. Wait for a stale connection to close (the outer link sends QUIC keepalives every 10 seconds) or stop the old connector before starting a replacement with the same identity.
+- **Single active connector per route ID, the newest:** A connector that proves a route's key takes the route over from any link the relay holds for it, so a restarted connector is back at once rather than after its dead link times out. The older link is closed with application error 4; if it was still running, `vagus connect` there exits with status 3 (`another connector with this route's key took the route over`). Under systemd, `RestartPreventExitStatus=3` keeps it from taking the route back.
 - **Graceful shutdown:** Sending `SIGINT` or `SIGTERM` cancels the root context, closes sockets cleanly, and closes active control links with `"relay stopped"`.
 
 ### systemd units

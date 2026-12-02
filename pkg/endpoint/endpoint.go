@@ -28,9 +28,11 @@ const (
 // RouteID returns the DNS label an endpoint can claim with its public key.
 func RouteID(key ed25519.PublicKey) string { return protocol.RouteID(key) }
 
-// ErrRouteHeld is Dial's error when the relay already holds a link for the
-// signer's route: an earlier link of the same key, until it times out.
-var ErrRouteHeld = errors.New("the relay already holds this route")
+// ErrReplaced is Err's when a newer link proved the same route's key and the
+// relay moved the route to it. The route is in other hands now: a connector
+// that dials again takes it back, so it stops instead, else two connectors
+// with one key would take the route from each other for ever.
+var ErrReplaced = errors.New("another connector with this route's key took the route over")
 
 // ErrRelayFull is Dial's error when the relay serves no more endpoints.
 var ErrRelayFull = errors.New("the relay holds as many endpoints as it serves")
@@ -51,8 +53,15 @@ type Endpoint struct {
 // Done is closed when the link ends, by Close, the relay or the network.
 func (e *Endpoint) Done() <-chan struct{} { return e.link.Conn().Context().Done() }
 
-// Err is why the link ended, or nil while it holds.
-func (e *Endpoint) Err() error { return context.Cause(e.link.Conn().Context()) }
+// Err is why the link ended, or nil while it holds: ErrReplaced when a
+// newer link took the route over.
+func (e *Endpoint) Err() error {
+	cause := context.Cause(e.link.Conn().Context())
+	if named := named(cause); named != nil {
+		return named
+	}
+	return cause
+}
 
 // RTT is the link's smoothed round-trip time to the relay.
 func (e *Endpoint) RTT() time.Duration { return e.link.Conn().ConnectionStats().SmoothedRTT }
@@ -90,15 +99,23 @@ func Probe(ctx context.Context, address string, config *tls.Config) (time.Durati
 // refusal is the relay's reason for closing c during admission, as err or
 // the connection's end says it, if it gave one Dial names.
 func refusal(c *quic.Conn, err error) error {
+	if n := named(err); n != nil {
+		return n
+	}
+	return named(context.Cause(c.Context()))
+}
+
+// named is the error Dial and Err name for the relay's close in err, if any.
+func named(err error) error {
 	var app *quic.ApplicationError
-	if !errors.As(err, &app) && !errors.As(context.Cause(c.Context()), &app) || !app.Remote {
+	if !errors.As(err, &app) || !app.Remote {
 		return nil
 	}
 	switch app.ErrorCode {
-	case protocol.CodeRouteHeld:
-		return ErrRouteHeld
 	case protocol.CodeFull:
 		return ErrRelayFull
+	case protocol.CodeReplaced:
+		return ErrReplaced
 	}
 	return nil
 }
@@ -198,6 +215,9 @@ func (e *Endpoint) ForwardUDP(ctx context.Context, backend *net.UDPAddr) error {
 		if err != nil {
 			if ctx.Err() != nil {
 				return ctx.Err()
+			}
+			if n := e.Err(); errors.Is(n, ErrReplaced) {
+				return n
 			}
 			return err
 		}
