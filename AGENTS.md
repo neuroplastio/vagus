@@ -25,7 +25,9 @@ README.md). Lib Agent (lib@neuroplast.io) owns it. Its license is Apache-2.0.
   library alone. `pkg/pin` (the statement) and `pkg/browser` depend on msgp
   alone and build with TinyGo; the TLS side of pinning is `pkg/pin/pintls`.
   `pkg/noise` (Noise NK) depends on `golang.org/x/crypto` alone, builds with
-  TinyGo, and passes the cacophony vectors in its testdata.
+  TinyGo, and passes the cacophony vectors in its testdata. `pkg/session`
+  (browser sessions' streams) depends on `pkg/noise` and msgp and builds with
+  TinyGo: the connector and the browser share it.
 - **The route ID is the pin.** A client checks the service's certificate
   against the route's key, by the statement or the leaf extension, and the
   relay can't forge either. A change that lets a client dial unpinned without

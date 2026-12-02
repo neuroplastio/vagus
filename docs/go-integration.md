@@ -46,21 +46,32 @@ func Dial(
     config *tls.Config,
     signer crypto.Signer,
     mode string,
+    opts ...Option,
 ) (*Conn, error)
+
+func WithSessions() Option
 
 func Probe(ctx context.Context, address string, config *tls.Config) (time.Duration, error)
 
-var ErrReplaced, ErrRelayFull, ErrStatementRefused error
+var ErrReplaced, ErrRelayFull, ErrStatementRefused, ErrNoSessions error
 const MaxStatement = 4096
 
 type Conn struct { /* unexported fields */ }
 
 func (c *Conn) ForwardUDP(ctx context.Context, backend *net.UDPAddr) error
+func (c *Conn) SetNoiseKeys(keys []*ecdh.PrivateKey)
+func (c *Conn) AcceptSession(ctx context.Context) (*Session, error)
 func (c *Conn) Publish(ctx context.Context, statement []byte) error
 func (c *Conn) Done() <-chan struct{}
 func (c *Conn) Err() error
 func (c *Conn) RTT() time.Duration
 func (c *Conn) Close() error
+
+type Session struct {
+    *session.Session // Path, AcceptStream, OpenStream, CloseWithError, Done, Err
+}
+
+func (s *Session) Origin() string
 ```
 
 - **`RouteID`:** Returns the 52-character lowercase unpadded base32 encoding of `SHA-256(key)`. Use it to derive `<route-id>.<domain>`.
@@ -68,6 +79,7 @@ func (c *Conn) Close() error
 - **`Probe`:** Measures one control round trip without claiming a route, useful for ranking relay sites before dialing.
 - **`Publish`:** Replaces the statement served at `GET /v1/statements/<route-id>` on the relay's HTTPS listener (up to `MaxStatement` bytes, from `Keyring.Statement` in [Pinning the service certificate](#pinning-the-service-certificate)). The statement must be signed by this connector's identity key, or `Publish` returns `ErrStatementRefused` (the relay verifies this as well). Republish after every reconnect and every keyring rotation.
 - **`Done` / `Err` / `RTT`:** `Done` closes when the control link ends, `Err` reports why, and `RTT` returns the link's smoothed round-trip time. `Err` returns `ErrReplaced` if a newer control link proved the same identity key and took over the route. Do not reconnect automatically on `ErrReplaced`, or two connectors with the same key will repeatedly displace each other. Stop and report the conflict.
+- **`WithSessions` / `SetNoiseKeys` / `AcceptSession`:** With `WithSessions`, the relay carries a browser's WebSocket to the connector when the page can't use WebTransport (see [Browser sessions over WebSocket](protocol.md#browser-sessions-over-websocket)). Give `SetNoiseKeys` the keyring's `NoiseKeys(now)` after every rotation, as you publish its statement. `AcceptSession` returns each session once its Noise handshake is done: `Path` is the page's, end to end, and `Origin` is the relay's report of the page's `Origin` header. Check both, as an HTTP/3 server checks a WebTransport upgrade, and close a session you don't want. Streams (`*session.Stream`) are `net.Conn`s with `CloseWrite`. A `Conn` with sessions runs a goroutine for the link while it lives and one per session.
 - **`ForwardUDP`:** Call once per `*Conn`. `backend` must be a concrete `*net.UDPAddr` with a non-unspecified IP and non-zero port. Opens one connected UDP socket per client return-route ID and blocks until `ctx` cancels or the control link closes. Closes all backend sockets and waits for reader goroutines before returning.
 
 ### Example: embedded connector

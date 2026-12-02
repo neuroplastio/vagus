@@ -157,7 +157,7 @@ func TestRelayRefusesForeignStatement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := protocol.Prove(ctx, c, protocol.ModeStream, key, pub)
+	l, err := protocol.Prove(ctx, c, protocol.ModeStream, key, pub, false)
 	if err != nil {
 		t.Fatal(err)
 	}

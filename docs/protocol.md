@@ -40,14 +40,15 @@ Each control message is a MessagePack map keyed by field name. Messages follow o
 
 | Message | Sender | Fields |
 | --- | --- | --- |
-| `hello` | Connector | `mode`: `"stream"` or `"datagram"`; `key`: 32-byte Ed25519 public key (`bin`) |
+| `hello` | Connector | `mode`: `"stream"` or `"datagram"`; `key`: 32-byte Ed25519 public key (`bin`); `sessions`: whether the connector accepts browser sessions (`bool`) |
 | `challenge` | Relay | `nonce`: 32 random bytes (`bin`) |
 | `proof` | Connector | `signature`: 64-byte Ed25519 signature (`bin`) |
 | `admitted` | Relay | Empty map `{}` |
 | `statement` | Connector | `statement`: signed statement, 1 to 4,096 bytes (`bin`) |
 | `stored` | Relay | Empty map `{}` |
+| `session` | Relay | `origin`: the page's `Origin` header, up to 256 bytes (`str`) |
 
-Admission runs on the first bidirectional stream opened by the connector under a 10-second deadline on both sides: `hello`, `challenge`, `proof`, `admitted`. Readers reject any byte field exceeding its limit before allocation, any map with more than 8 fields, and any string longer than 16 bytes.
+Admission runs on the first bidirectional stream opened by the connector under a 10-second deadline on both sides: `hello`, `challenge`, `proof`, `admitted`. Readers reject any byte field exceeding its limit before allocation, any map with more than 8 fields, and any string longer than 16 bytes (256 for `session`'s `origin`).
 
 ### Admission handshake
 
@@ -166,6 +167,27 @@ Enabled with `-mode datagram`. Forwarded packets travel inside QUIC `DATAGRAM` f
 - QUIC `DATAGRAM` frames preserve packet boundaries, so no length prefix is added.
 - Because the control link disables Path MTU Discovery with a fixed 1,452-byte outer UDP payload, `4 + len(payload)` must fit within the connection's `MaxDatagramPayloadSize`.
 - Packets exceeding capacity (`*quic.DatagramTooLargeError`) are dropped without closing the link, and a one-time warning is logged per control link.
+
+## Browser sessions over WebSocket
+
+A page whose network blocks UDP can't use WebTransport. It can reach a connector that accepts sessions (`hello.sessions`, `connector.WithSessions`) through a WebSocket to the relay's own HTTPS origin instead:
+
+1. **Upgrade.** The page opens `wss://<relay-host>/v1/sessions/<ticket>` when the relay requires admission (the ticket from `POST /v1/routes/<route-id>`, consumed once, from the same IP address, with an allowed `Origin`), or `/v1/sessions/<route-id>` otherwise. The WebSocket's TLS ends at the relay.
+2. **Stream to the connector.** The relay opens a bidirectional stream on the connector's control link, writes `session` with the page's `Origin`, then copies the WebSocket's binary messages to the stream and the stream's bytes to the page as binary messages, unread. Either side closing ends both: a normal WebSocket close sends the stream's FIN, anything else resets it.
+3. **Noise inside.** On that byte stream, each Noise message follows its length in 2 bytes, big-endian. The page and the service run `Noise_NK_25519_ChaChaPoly_SHA256` (`pkg/noise`) to one of the Noise static keys the route's statement lists, with the prologue `"vagus session v1\x00"` followed by the route ID. The page's first payload is `{path}`, the path it asks for (starting with `/`, at most 1,024 bytes); the service answers `{}`. The connector tries each of its current Noise keys (`SetNoiseKeys`), so a key keeps working through rotation.
+4. **Streams.** Every Noise message after the handshake is one frame (`pkg/session`). A data frame is the byte `0x00`, a 4-byte big-endian stream ID, and the stream's bytes. A control frame is the byte `0x01` and a MessagePack map `{kind, stream, credit, code, reason}`:
+
+| `kind` | Meaning |
+| --- | --- |
+| `open` | The sender opened `stream`: odd IDs are the page's, even ones the service's, each side's in increasing order |
+| `credit` | The sender may receive `credit` more bytes on `stream`, or on the whole session when `stream` is 0 |
+| `fin` | The sender wrote all it will on `stream` |
+| `reset` | The sender abandoned writing `stream`, with `code` |
+| `stop` | The sender won't read `stream` any more, with `code`; the peer's writes to it fail |
+| `close` | The sender ends the session, with `code` and `reason` (at most 256 bytes) |
+| `ping` | Nothing: each side writes one when it has written nothing for 30 seconds |
+
+Each stream starts with 256 KiB of credit and each session with 1 MiB; receiving past either ends the session. A side refuses a stream past 128 open ones or past 32 waiting to be accepted with `stop` and `reset`, code `0x52`. A service with no room for a session closes it with code `0x42`; a side that finds the protocol broken closes with code `0x01`. An unknown `kind` breaks the protocol.
 
 ## Protocol limitations
 

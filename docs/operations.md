@@ -184,6 +184,8 @@ These limits are compiled into `pkg/connector/protocol` and `pkg/relay`:
 | Per-connector outbound queue | `128` packets | Excess packets are dropped instead of blocking the public UDP reader for other connectors; inner QUIC recovers from loss |
 | Control admission timeout | `10 seconds` | Unauthenticated control connections are closed |
 | Control link keepalive | `10 seconds` | Maintains NAT bindings and detects dead peers |
+| Browser sessions (WebSocket) | `4,096` in all, `16` per IPv4 address or IPv6 `/64`, `256` per connector, `60` attempts a minute per IPv4 address or IPv6 `/64`; messages up to `128 KiB`; `2 minutes` with nothing carried either way | The upgrade is refused with `429` (attempts beyond the rate get `Retry-After: 60`); a larger message closes the WebSocket with status `1009`; an idle session is closed (each end of a live one writes at least every 30 seconds) |
+| Sessions waiting in an embedded connector | `16` handshaken, `16` handshaking (10-second deadline) | The session is closed with code `0x42`, or its stream refused |
 | Control link UDP payload size | `1,452 bytes` (PMTUD disabled) | Fixed outer packet size for predictable datagram capacity (requires path MTU at least 1,500 bytes on IPv6 or 1,480 bytes on IPv4) |
 
 ### Routing constraints

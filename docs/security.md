@@ -24,7 +24,7 @@ Properties 1 and 2 hold only for clients that pin. Clients that opt out (see [Op
 
 Non-goals:
 
-- **Metadata privacy:** The relay observes server names, client and connector IP addresses and ports, packet sizes, counts, direction, and timing.
+- **Metadata privacy:** The relay observes server names, client and connector IP addresses and ports, packet sizes, counts, direction, and timing, and for a browser session over WebSocket, the page's `Origin`.
 - **Application authorization:** User authentication, authorization, and device pairing belong to the service. A route ID is not a secret because it travels in plaintext SNI and DNS queries.
 - **Connector allowlisting:** The relay verifies that a connector owns the key for the route ID it claims, not whether that key is authorized to use the relay.
 
@@ -32,7 +32,7 @@ Non-goals:
 
 The service's Ed25519 identity key vouches for its TLS leaf certificates through two mechanisms (`pkg/pin` and `pkg/pin/pintls`):
 
-- **Signed statements:** The identity key signs the SHA-256 hashes and validity windows of up to 4 current and upcoming leaf certificates, plus up to 2 KiB of application data. The connector publishes the statement to the relay, which serves it at `GET /v1/statements/<route-id>` on its HTTPS listener. Because statements are self-authenticating, any transport can deliver them (the relay, an application server, or an out-of-band invitation). Browsers verify the signature and key hash against the route ID and pass the hashes to WebTransport's `serverCertificateHashes`.
+- **Signed statements:** The identity key signs the SHA-256 hashes and validity windows of up to 4 current and upcoming leaf certificates, as many Noise static keys valid alongside them, and up to 2 KiB of application data. The connector publishes the statement to the relay, which serves it at `GET /v1/statements/<route-id>` on its HTTPS listener. Because statements are self-authenticating, any transport can deliver them (the relay, an application server, or an out-of-band invitation). Browsers verify the signature and key hash against the route ID and pass the hashes to WebTransport's `serverCertificateHashes`.
 - **Leaf certificate extension:** Each leaf embeds the identity key's signature over the leaf's SubjectPublicKeyInfo in a non-critical X.509 extension (`pintls.ExtensionOID`, currently `2.25.1466905015`; before v0.1.0 this OID moves under neuroplastio's IANA Private Enterprise Number, which is a wire break). Go clients verify this extension during the TLS handshake via `pintls.ClientConfig(routeID, base)` without fetching a statement.
 
 Each signature uses a distinct domain-separation context (`"vagus statement v1\x00"` and `"vagus leaf v1\x00"`), preventing cross-use between statements, leaf extensions, and control admission proofs.
@@ -54,6 +54,13 @@ The Go and JavaScript verifiers share the test vectors in `pkg/pin/testdata/vect
 **Statement replay:** Statements carry no built-in sequence number or replay protection. A relay can serve an older statement signed by the service. Because the relay lacks the leaf private keys, replaying an older statement causes denial of service rather than interception, unless a listed leaf's private key also leaked (in which case exposure lasts until that leaf expires). Applications requiring statement freshness can embed a sequence number or expiry inside the statement's signed `data` field.
 
 **Page origin trust:** In browsers, pinning verification executes inside the web page. Whoever serves the page controls what code runs, so pinning protects the page from the relay, not from its own origin. Serve web pages from an origin you trust, not from an untrusted relay.
+
+### Browser sessions over WebSocket
+
+A page that can't use WebTransport reaches a connector that accepts sessions through a WebSocket to the relay's HTTPS origin. That WebSocket's TLS ends at the relay, so the relay pins nothing there. Inside it, the page runs Noise NK (`Noise_NK_25519_ChaChaPoly_SHA256`) to a Noise static key the route's signed statement lists, with the route ID in the handshake's prologue. The service's keyring makes one Noise key per leaf with the leaf's validity, so a replayed old statement exposes no more than a replayed leaf.
+
+- **The relay sees** what it sees of any route (addresses, sizes, timing) and the WebSocket's `Origin` header and URL (a ticket or the route ID). It reports the `Origin` to the connector; an application uses it as it would a browser's `Origin`, to refuse other sites' pages, and not as proof of who the client is.
+- **The relay cannot** read or change the session's path or streams, or answer as the service: it lacks the Noise private keys, and the statement it would need to forge is signed by the identity key.
 
 ### Opting out of pinning
 
@@ -103,7 +110,7 @@ flowchart LR
 | Key | Location | Role |
 | --- | --- | --- |
 | Identity key (`endpoint.pem`) | Connector host (`0600`) | Its SHA-256 derives the route ID. Proves route ownership to the relay and signs statements and leaf certificates. |
-| Leaf keys (`-leaf-dir`: `key.pem`, `keyring.msgp`) | Connector host: `keyring.msgp` `0600`; `cert.pem` and `key.pem` `0640` for a service in the connector's group; directory `0750` | ECDSA P-256 private keys for current and upcoming leaf certificates. The service presents the active leaf. |
+| Leaf keys (`-leaf-dir`: `key.pem`, `keyring.msgp`) | Connector host: `keyring.msgp` `0600`; `cert.pem` and `key.pem` `0640` for a service in the connector's group; directory `0750` | ECDSA P-256 private keys for current and upcoming leaf certificates, and an X25519 Noise key beside each (`keyring.msgp` only). The service presents the active leaf; an embedded connector answers browser sessions with the Noise keys. |
 | Relay TLS private key | Relay host | Authenticates `-control` to connectors and the HTTPS listener to browsers, for the relay's own hostnames only. |
 | Relay ACME account key | Relay host (when using ACME) | Issues and revokes the relay certificate. |
 | Turnstile secret | Relay host (when Turnstile is enabled) | Verifies browser challenge tokens with Cloudflare Siteverify. |
@@ -126,9 +133,9 @@ See [Control link and admission (`vagus/1`)](protocol.md#control-link-and-admiss
 
 **Capabilities:** Full control of `vagus relay`, its keys, and all traffic traversing `-public`, `-control`, and its HTTPS listener.
 
-- **Sees:** Server names (`<route-id>.<domain>`), client and connector IP addresses and ports, packet sizes, counts, direction, timing, and public route statements.
+- **Sees:** Server names (`<route-id>.<domain>`), client and connector IP addresses and ports, packet sizes, counts, direction, timing, public route statements, and the `Origin` and URL of browser sessions over WebSocket.
 - **Can do:** Drop, delay, reorder, duplicate, or corrupt datagrams; refuse admission or disconnect connectors; withhold statements or serve older signed statements; send fabricated datagrams down a connector's link to its configured `-backend`.
-- **Cannot do (for pinning clients):** Decrypt application traffic, HTTP/3 headers, or WebTransport payloads; impersonate the service; forge statements; reach any host or port other than `-backend`.
+- **Cannot do (for pinning clients):** Decrypt application traffic, HTTP/3 headers, WebTransport payloads, or WebSocket sessions' Noise traffic; impersonate the service; forge statements; reach any host or port other than `-backend`.
 - **For clients opting out of pinning:** The relay operator can impersonate the service (see [Opting out of pinning](#opting-out-of-pinning)).
 - **Residual risks:** Traffic metadata, availability loss, and packet floods toward `-backend` (bounded to 1,024 active client routes per connector).
 

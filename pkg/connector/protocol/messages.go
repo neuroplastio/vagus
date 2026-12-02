@@ -3,8 +3,9 @@ package protocol
 // The control messages a connector and a relay exchange. Admission runs on
 // the first stream, which then carries the link's packets in stream mode:
 // hello, challenge, proof, admitted. Each published statement runs on a
-// stream of its own: statement, stored. Ping sends a hello and reads the
-// challenge. A stream's position says which message comes next, so a message
+// stream of its own: statement, stored. Each browser session runs on a stream
+// the relay opens: session, then the session's bytes. Ping sends a hello and
+// reads the challenge. A stream's position says which message comes next, so a message
 // carries no type of its own.
 //
 // Each is a msgpack map keyed by its fields' names, with msgp's generated
@@ -20,6 +21,9 @@ package protocol
 type msgHello struct {
 	Mode string `msg:"mode"`
 	Key  []byte `msg:"key,limit=32"`
+	// Sessions says the connector accepts browsers' sessions, one stream the
+	// relay opens for each.
+	Sessions bool `msg:"sessions"`
 }
 
 // msgChallenge is the relay's fresh 32-byte nonce.
@@ -43,3 +47,9 @@ type msgStatement struct {
 
 // msgStored says the relay keeps the statement.
 type msgStored struct{}
+
+// msgSession begins each stream the relay opens for a browser's session: the
+// page's Origin as the browser sent it. The session's own bytes follow.
+type msgSession struct {
+	Origin string `msg:"origin"`
+}

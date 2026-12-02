@@ -11,7 +11,7 @@ A browser reaching a tailnet must tunnel through DERP's WebSocket relay, stackin
 
 Components:
 
-- **Relay (`vagus relay`, `pkg/relay`):** Routes QUIC v1 and v2 datagrams by server name without decrypting them, serves certificate-pinning statements, and optionally serves browser admission and native handoff over HTTPS.
+- **Relay (`vagus relay`, `pkg/relay`):** Routes QUIC v1 and v2 datagrams by server name without decrypting them, serves certificate-pinning statements, carries browsers' WebSocket sessions to connectors that accept them, and optionally serves browser admission and native handoff over HTTPS.
 - **Connector (`vagus connect`, `pkg/connector`):** Runs beside your service or embeds inside a Go process. It dials the relay over an outbound control link, proves ownership of its route ID, and forwards client datagrams to a fixed local UDP backend address.
 - **Browser client (`pkg/browser`, `pkg/browser/web`):** Opens WebTransport sessions from JavaScript, TypeScript, or TinyGo Wasm and pins the service's certificate against the route ID.
 - **Native handoff (`vagus handoff`, `pkg/handoff`):** Seals a peer's tailnet route or connection credential into a 5-minute invitation URL over HTTPS.
@@ -41,7 +41,9 @@ Encryption prevents eavesdropping, while certificate pinning prevents impersonat
 - **The identity key signs the service's certificates.** The connector maintains short-lived ECDSA P-256 leaf certificates signed by the identity key and publishes a signed statement listing their hashes. Browsers verify the statement against the route ID and pin the listed hashes in WebTransport. Go clients verify the identity key's signature inside the leaf certificate extension during the TLS handshake. The relay cannot forge either proof.
 - **Application TLS and control TLS are separate.** Application TLS runs between the client and the service. Control TLS runs between the connector and the relay on ALPN `vagus/1` and carries forwarded datagrams. The two connections share no keys.
 
-The relay sees server names, client and connector IP addresses and ports, packet sizes, counts, direction, and timing. It can drop or delay traffic. Clients that opt out of pinning trust the relay operator. If an identity key leaks, generate a new key, which produces a new route ID. See [Security and threat model](docs/security.md) for the full analysis, including host loss and relay credential leaks.
+- **Behind a UDP block, Noise instead.** A page that can't use WebTransport can reach a connector that accepts sessions through a WebSocket to the relay. That WebSocket's TLS ends at the relay; inside it, the page runs Noise NK to a static key the signed statement lists, bound to the route ID, so the relay still can't read or answer the session.
+
+The relay sees server names, client and connector IP addresses and ports, packet sizes, counts, direction, and timing, and the `Origin` of a WebSocket session, which it reports to the connector. It can drop or delay traffic. Clients that opt out of pinning trust the relay operator. If an identity key leaks, generate a new key, which produces a new route ID. See [Security and threat model](docs/security.md) for the full analysis, including host loss and relay credential leaks.
 
 ## Try it locally
 
@@ -120,6 +122,7 @@ For an established client route, the relay forwards a packet in about 220 ns on 
 | [`pkg/browser`](docs/browser.md) | Browser client for TinyGo and Go Wasm (module `neuroplast.io/vagus/pkg/browser`) |
 | [`pkg/browser/web`](docs/browser.md#javascript-and-typescript) | Browser client ES module (`client.mjs`) and TypeScript declarations (`client.d.mts`) |
 | [`pkg/pin`](docs/go-integration.md#pinning-the-service-certificate) | Statement verification (`pkg/pin`) and leaf certificate rotation and Go client verification (`pkg/pin/pintls`, module `neuroplast.io/vagus/pkg/pin`) |
+| [`pkg/session`](docs/protocol.md#browser-sessions-over-websocket) | Streams over one byte stream, end to end encrypted with Noise NK: browser sessions through the relay's WebSocket (module `neuroplast.io/vagus/pkg/session`) |
 | [`pkg/noise`](docs/protocol.md#statements) | `Noise_NK_25519_ChaChaPoly_SHA256` handshake and transport, for TinyGo and Go (module `neuroplast.io/vagus/pkg/noise`) |
 | [`pkg/handoff`](docs/native-handoff.md) | Short-lived encrypted route invitations using only the Go standard library (module `neuroplast.io/vagus/pkg/handoff`) |
 

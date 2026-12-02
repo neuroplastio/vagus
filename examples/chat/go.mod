@@ -18,9 +18,15 @@ require (
 	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/sys v0.50.0 // indirect
 	golang.org/x/text v0.44.0 // indirect
+	neuroplast.io/vagus/pkg/noise v0.0.0-20261202115536-c1393f6bc513 // indirect
+	neuroplast.io/vagus/pkg/session v0.0.0-20261202115536-c1393f6bc513 // indirect
 )
 
 // The example builds against this checkout's connector.
 replace neuroplast.io/vagus/pkg/connector => ../../pkg/connector
 
 replace neuroplast.io/vagus/pkg/pin => ../../pkg/pin
+
+replace neuroplast.io/vagus/pkg/session => ../../pkg/session
+
+replace neuroplast.io/vagus/pkg/noise => ../../pkg/noise

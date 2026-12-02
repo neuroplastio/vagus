@@ -5,10 +5,12 @@ package connector
 import (
 	"context"
 	"crypto"
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"sync"
@@ -18,6 +20,7 @@ import (
 	"github.com/quic-go/quic-go"
 	"neuroplast.io/vagus/pkg/connector/protocol"
 	"neuroplast.io/vagus/pkg/pin"
+	"neuroplast.io/vagus/pkg/session"
 )
 
 // Framing modes accepted by Dial.
@@ -50,6 +53,138 @@ var ErrStatementRefused = protocol.ErrStatementRefused
 type Conn struct {
 	link  *protocol.Link
 	route string
+
+	// With sessions: the handshaken sessions waiting for AcceptSession, a
+	// slot for each handshake under way, and the Noise keys to answer with.
+	sessions   chan *Session
+	handshakes chan struct{}
+	noiseKeys  atomic.Pointer[[]*ecdh.PrivateKey]
+}
+
+// Session is a browser's session through the relay's WebSocket, encrypted
+// end to end with Noise: its Path is the page's, end to end, and its Origin
+// is the relay's report of the page's origin.
+type Session struct {
+	*session.Session
+	origin string
+}
+
+// Origin is the Origin header of the page's WebSocket, as the relay reports
+// it.
+func (s *Session) Origin() string { return s.origin }
+
+const (
+	// sessionBacklog bounds the sessions waiting for AcceptSession; past it,
+	// a session is closed with session.CodeBusy.
+	sessionBacklog = 16
+	// maxHandshakes bounds the session handshakes under way at once.
+	maxHandshakes = 16
+)
+
+// Option changes what Dial asks the relay for.
+type Option func(*options)
+
+type options struct{ sessions bool }
+
+// WithSessions makes the connector accept browsers' sessions: the relay
+// carries a WebSocket from a page that can't use WebTransport to the
+// connector as a stream, and the page and the connector run Noise NK and
+// streams inside it. Give the keyring's Noise keys to SetNoiseKeys, and take
+// sessions with AcceptSession. A Conn that accepts sessions runs a goroutine
+// for the link while it lives and one for each session.
+func WithSessions() Option { return func(o *options) { o.sessions = true } }
+
+// SetNoiseKeys sets the Noise static keys sessions are answered with: the
+// keyring's NoiseKeys, set again whenever it rotates.
+func (c *Conn) SetNoiseKeys(keys []*ecdh.PrivateKey) {
+	keys = append([]*ecdh.PrivateKey(nil), keys...)
+	c.noiseKeys.Store(&keys)
+}
+
+// ErrNoSessions is AcceptSession's error on a Conn dialed without
+// WithSessions.
+var ErrNoSessions = errors.New("the connector was dialed without WithSessions")
+
+// AcceptSession waits for the next browser session, its handshake done.
+func (c *Conn) AcceptSession(ctx context.Context) (*Session, error) {
+	if c.sessions == nil {
+		return nil, ErrNoSessions
+	}
+	select {
+	case s := <-c.sessions:
+		return s, nil
+	case <-c.Done():
+		return nil, c.Err()
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+// sessionStream is a session's byte stream: the stream the relay opened, read
+// on past its header.
+type sessionStream struct {
+	r io.Reader
+	s *quic.Stream
+}
+
+func (s sessionStream) Read(p []byte) (int, error)  { return s.r.Read(p) }
+func (s sessionStream) Write(p []byte) (int, error) { return s.s.Write(p) }
+
+// Close sends FIN after what was written; the session never calls it during a
+// Write.
+func (s sessionStream) Close() error {
+	s.s.CancelRead(0)
+	return s.s.Close()
+}
+
+// Abort resets both directions at once, unblocking a Write.
+func (s sessionStream) Abort() {
+	s.s.CancelRead(0)
+	s.s.CancelWrite(0)
+}
+
+// serveSessions takes the relay's session streams until the link ends.
+func (c *Conn) serveSessions() {
+	ctx := c.link.Conn().Context()
+	for {
+		s, r, origin, err := protocol.AcceptSession(ctx, c.link.Conn())
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			continue
+		}
+		refuse := func() {
+			s.CancelRead(protocol.CodeBadSession)
+			s.CancelWrite(protocol.CodeBadSession)
+		}
+		keys := c.noiseKeys.Load()
+		if keys == nil || len(*keys) == 0 {
+			refuse()
+			continue
+		}
+		select {
+		case c.handshakes <- struct{}{}:
+		default:
+			refuse()
+			continue
+		}
+		go func() {
+			defer func() { <-c.handshakes }()
+			hctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+			defer cancel()
+			ss, err := session.Accept(hctx, sessionStream{r: r, s: s}, c.route, *keys)
+			if err != nil {
+				refuse()
+				return
+			}
+			select {
+			case c.sessions <- &Session{Session: ss, origin: origin}:
+			default:
+				_ = ss.CloseWithError(session.CodeBusy, "busy")
+			}
+		}()
+	}
 }
 
 // Done is closed when the link ends, by Close, the relay or the network.
@@ -124,7 +259,11 @@ func named(err error) error {
 
 // Dial authenticates the relay with config and claims the identity of signer.
 // Use ModeStream or ModeDatagram for framing. The caller closes the returned Conn.
-func Dial(ctx context.Context, address string, config *tls.Config, signer crypto.Signer, mode string) (*Conn, error) {
+func Dial(ctx context.Context, address string, config *tls.Config, signer crypto.Signer, mode string, opts ...Option) (*Conn, error) {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
 	if mode != ModeStream && mode != ModeDatagram {
 		return nil, fmt.Errorf("unknown framing %q", mode)
 	}
@@ -138,11 +277,15 @@ func Dial(ctx context.Context, address string, config *tls.Config, signer crypto
 	cfg := config.Clone()
 	cfg.NextProtos = []string{protocol.ALPN}
 	cfg.MinVersion = tls.VersionTLS13
-	c, err := quic.DialAddr(ctx, address, cfg, protocol.Config())
+	qc := protocol.Config()
+	if o.sessions {
+		qc = protocol.SessionConfig()
+	}
+	c, err := quic.DialAddr(ctx, address, cfg, qc)
 	if err != nil {
 		return nil, err
 	}
-	l, err := protocol.Prove(ctx, c, mode, signer, key)
+	l, err := protocol.Prove(ctx, c, mode, signer, key, o.sessions)
 	if err != nil {
 		if named := refusal(c, err); named != nil {
 			return nil, named
@@ -150,7 +293,13 @@ func Dial(ctx context.Context, address string, config *tls.Config, signer crypto
 		_ = c.CloseWithError(1, "admission failed")
 		return nil, err
 	}
-	return &Conn{link: l, route: protocol.RouteID(key)}, nil
+	conn := &Conn{link: l, route: protocol.RouteID(key)}
+	if o.sessions {
+		conn.sessions = make(chan *Session, sessionBacklog)
+		conn.handshakes = make(chan struct{}, maxHandshakes)
+		go conn.serveSessions()
+	}
+	return conn, nil
 }
 
 func (c *Conn) Close() error { return c.link.Close() }

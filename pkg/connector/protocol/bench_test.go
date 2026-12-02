@@ -68,7 +68,7 @@ func setupLinkPair(b *testing.B, mode string) (client, server *protocol.Link, cl
 		cancel()
 		b.Fatal(err)
 	}
-	cl, err := protocol.Prove(ctx, cc, mode, priv, pub)
+	cl, err := protocol.Prove(ctx, cc, mode, priv, pub, false)
 	if err != nil {
 		_ = cc.CloseWithError(0, "")
 		_ = ln.Close()

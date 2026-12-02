@@ -1,0 +1,16 @@
+module neuroplast.io/vagus/pkg/session
+
+go 1.26.0
+
+require (
+	github.com/tinylib/msgp v1.6.5
+	neuroplast.io/vagus/pkg/noise v0.0.0-20261202115536-c1393f6bc513
+)
+
+require (
+	github.com/philhofer/fwd v1.2.0 // indirect
+	golang.org/x/crypto v0.59.0 // indirect
+	golang.org/x/sys v0.50.0 // indirect
+)
+
+replace neuroplast.io/vagus/pkg/noise => ../noise

@@ -30,6 +30,7 @@ const (
 )
 
 type Link struct {
+	sessions   bool
 	conn       *quic.Conn
 	stream     *quic.Stream
 	reader     packetReader
@@ -167,7 +168,9 @@ func ctxErr(ctx context.Context, err error) error {
 	return err
 }
 
-func Prove(ctx context.Context, c *quic.Conn, mode string, signer crypto.Signer, key ed25519.PublicKey) (*Link, error) {
+// Prove claims key's route on c. With sessions, the connector accepts the
+// streams the relay opens for browsers' sessions (AcceptSession).
+func Prove(ctx context.Context, c *quic.Conn, mode string, signer crypto.Signer, key ed25519.PublicKey, sessions bool) (*Link, error) {
 	if mode != ModeStream && mode != ModeDatagram {
 		return nil, fmt.Errorf("unknown framing %q", mode)
 	}
@@ -187,7 +190,7 @@ func Prove(ctx context.Context, c *quic.Conn, mode string, signer crypto.Signer,
 			putReader(r)
 		}
 	}()
-	if err := send(s, &msgHello{Mode: mode, Key: key}); err != nil {
+	if err := send(s, &msgHello{Mode: mode, Key: key, Sessions: sessions}); err != nil {
 		return nil, ctxErr(ctx, err)
 	}
 	var ch msgChallenge
@@ -216,7 +219,9 @@ func Prove(ctx context.Context, c *quic.Conn, mode string, signer crypto.Signer,
 		return nil, err
 	}
 	held = true
-	return newLink(c, s, mode, r), nil
+	l := newLink(c, s, mode, r)
+	l.sessions = sessions
+	return l, nil
 }
 
 func Admit(ctx context.Context, c *quic.Conn) (*Link, string, error) {
@@ -260,7 +265,59 @@ func Admit(ctx context.Context, c *quic.Conn) (*Link, string, error) {
 		return nil, "", errors.New("invalid connector signature")
 	}
 	held = true
-	return newLink(c, s, hello.Mode, r), RouteID(hello.Key), nil
+	l := newLink(c, s, hello.Mode, r)
+	l.sessions = hello.Sessions
+	return l, RouteID(hello.Key), nil
+}
+
+// Sessions reports whether the connector accepts browsers' sessions.
+func (l *Link) Sessions() bool { return l.sessions }
+
+// OpenSession opens a stream to the connector on c for a browser's session
+// and writes the Origin the browser sent; the caller then carries the
+// session's bytes both ways, unread.
+func OpenSession(ctx context.Context, c *quic.Conn, origin string) (*quic.Stream, error) {
+	if len(origin) > MaxOrigin {
+		return nil, errors.New("origin too long")
+	}
+	s, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if err := send(s, &msgSession{Origin: origin}); err != nil {
+		s.CancelRead(0)
+		s.CancelWrite(0)
+		return nil, err
+	}
+	return s, nil
+}
+
+// AcceptSession waits for the relay's next session stream on c, and returns
+// it with the Origin the relay reported and the reader of the session's
+// bytes, which goes on from the stream past that header.
+func AcceptSession(ctx context.Context, c *quic.Conn) (*quic.Stream, io.Reader, string, error) {
+	s, err := c.AcceptStream(ctx)
+	if err != nil {
+		return nil, nil, "", err
+	}
+	if err := s.SetReadDeadline(handshakeDeadline(ctx)); err != nil {
+		return nil, nil, "", err
+	}
+	// The reader reads the session's bytes for as long as it lasts, so it
+	// is the session's own, not the pool's.
+	r := msgp.NewReaderSize(s, 4096)
+	r.SetMaxRecursionDepth(2)
+	r.SetMaxStringLength(MaxOrigin)
+	var m msgSession
+	if err := m.DecodeMsg(r); err != nil {
+		s.CancelRead(CodeBadSession)
+		s.CancelWrite(CodeBadSession)
+		return nil, nil, "", errors.New("invalid session header")
+	}
+	if err := s.SetReadDeadline(time.Time{}); err != nil {
+		return nil, nil, "", err
+	}
+	return s, r.R, m.Origin, nil
 }
 
 func (l *Link) Send(id uint32, p []byte) error {

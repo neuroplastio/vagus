@@ -53,6 +53,8 @@ func httpsHandler(r *router, native bool) (http.Handler, error) {
 		switch {
 		case strings.HasPrefix(req.URL.Path, StatementPath):
 			r.serveStatement(w, req)
+		case strings.HasPrefix(req.URL.Path, SessionPath):
+			r.serveSession(w, req)
 		case h != nil && req.URL.Path == handoff.Path:
 			h.ServeHTTP(w, req)
 		default:

@@ -28,6 +28,10 @@ const (
 // with: one its route's key didn't sign.
 const CodeBadStatement quic.StreamErrorCode = 1
 
+// CodeBadSession is the stream error a connector refuses a session stream
+// with: an unreadable header, or no room.
+const CodeBadSession quic.StreamErrorCode = 2
+
 func Config() *quic.Config {
 	return &quic.Config{
 		EnableDatagrams:         true,
@@ -38,4 +42,18 @@ func Config() *quic.Config {
 		MaxIncomingStreams:    2,
 		MaxIncomingUniStreams: -1,
 	}
+}
+
+// MaxSessions bounds the browser sessions a relay carries to one connector at
+// once: the streams the connector lets it open.
+const MaxSessions = 256
+
+// MaxOrigin bounds the Origin a session stream reports.
+const MaxOrigin = 256
+
+// SessionConfig is Config for a connector that accepts sessions.
+func SessionConfig() *quic.Config {
+	c := Config()
+	c.MaxIncomingStreams = MaxSessions
+	return c
 }

@@ -92,7 +92,7 @@ func TestLinkSendDropsEmptyAndOversizeStreamPayload(t *testing.T) {
 	}
 	defer func() { _ = clientConn.CloseWithError(0, "") }()
 
-	clientLink, err := protocol.Prove(ctx, clientConn, protocol.ModeStream, priv, pub)
+	clientLink, err := protocol.Prove(ctx, clientConn, protocol.ModeStream, priv, pub, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,7 +153,7 @@ func TestAdmitRejectsDatagramModeWithoutPeerSupport(t *testing.T) {
 	}
 	defer func() { _ = c.CloseWithError(0, "") }()
 
-	if _, err := protocol.Prove(ctx, c, protocol.ModeDatagram, priv, pub); err == nil {
+	if _, err := protocol.Prove(ctx, c, protocol.ModeDatagram, priv, pub, false); err == nil {
 		t.Fatal("expected Prove to fail when peer disables datagrams")
 	}
 	if err := <-admitErr; err == nil {
@@ -201,7 +201,7 @@ func TestProveHonorsContextCancellation(t *testing.T) {
 	proveCtx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		_, err := protocol.Prove(proveCtx, c, protocol.ModeStream, priv, pub)
+		_, err := protocol.Prove(proveCtx, c, protocol.ModeStream, priv, pub, false)
 		done <- err
 	}()
 	<-accepted

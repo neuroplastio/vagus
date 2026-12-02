@@ -56,6 +56,10 @@ func (p packet) release() {
 type connector struct {
 	conn     *quic.Conn
 	outbound chan packet
+	// sessions: the connector takes browsers' sessions; carried counts the
+	// ones the relay carries to it now, under the router's mu.
+	sessions bool
+	carried  int
 	// statement is what the endpoint last published, nil before it has.
 	statement atomic.Pointer[[]byte]
 }
@@ -84,6 +88,9 @@ func (o *opening) release() {
 type router struct {
 	issuer          *issuer
 	statementRate   limiter
+	sessionRate     limiter
+	sessions        int
+	sessionsBy      map[netip.Prefix]int
 	mu              sync.RWMutex
 	endpoints       map[string]*connector
 	byPeer          map[netip.AddrPort]*route
@@ -161,7 +168,7 @@ func serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketCon
 	if err != nil {
 		return err
 	}
-	r := &router{issuer: admission, endpoints: make(map[string]*connector), byPeer: make(map[netip.AddrPort]*route), byID: make(map[uint32]*route), pending: make(map[netip.AddrPort]*opening), pendingBySource: make(map[netip.Prefix]int), udp: public, suffix: "." + suffix, statementRate: newLimiter(statementsPerMinute)}
+	r := &router{issuer: admission, endpoints: make(map[string]*connector), byPeer: make(map[netip.AddrPort]*route), byID: make(map[uint32]*route), pending: make(map[netip.AddrPort]*opening), pendingBySource: make(map[netip.Prefix]int), udp: public, suffix: "." + suffix, statementRate: newLimiter(statementsPerMinute), sessionRate: newLimiter(sessionsPerMinute), sessionsBy: map[netip.Prefix]int{}}
 	ctx, cancel := context.WithCancelCause(ctx)
 	var wg sync.WaitGroup
 	defer func() {
@@ -248,7 +255,7 @@ func (r *router) hold(ctx context.Context, c *quic.Conn) {
 		_ = c.CloseWithError(protocol.CodeFull, "relay full")
 		return
 	}
-	attached := &connector{conn: c, outbound: make(chan packet, 128)}
+	attached := &connector{conn: c, outbound: make(chan packet, 128), sessions: l.Sessions()}
 	if old != nil {
 		// Signed by the same key, so still the route's until this link
 		// publishes its own.
