@@ -77,6 +77,13 @@ func (r *router) serveSession(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
+	// A request that can't become a WebSocket spends no ticket and opens
+	// nothing at the connector.
+	if req.Method != http.MethodGet || !strings.EqualFold(req.Header.Get("Upgrade"), "websocket") {
+		w.Header().Set("Upgrade", "websocket")
+		w.WriteHeader(http.StatusUpgradeRequired)
+		return
+	}
 	r.mu.Lock()
 	if !r.sessionRate.allowAttempt(ip, time.Now()) {
 		r.mu.Unlock()
@@ -155,6 +162,9 @@ func carry(ctx context.Context, ws *websocket.Conn, s *quic.Stream, link context
 	moved()
 	var idle *time.Timer
 	idle = time.AfterFunc(sessionIdle, func() {
+		if ctx.Err() != nil {
+			return
+		}
 		if rest := sessionIdle - time.Since(time.Unix(0, active.Load())); rest > 0 {
 			idle.Reset(rest)
 			return

@@ -284,7 +284,15 @@ func (s *Session) OpenStream(ctx context.Context) (*Stream, error) {
 	}
 	// The peer takes streams in order of their IDs, so a stream's ID is
 	// chosen and its open written under one hold of wsem.
-	s.lockW()
+	select {
+	case s.wsem <- struct{}{}:
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-s.done:
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return nil, s.err
+	}
 	defer s.unlockW()
 	s.mu.Lock()
 	if s.err != nil {
@@ -453,11 +461,12 @@ func (s *Session) ping() {
 		}
 		idle = 0
 	}
-	select {
-	case <-s.done:
-	default:
+	// Under s.mu, so a session that ends meanwhile isn't kept alive.
+	s.mu.Lock()
+	if s.err == nil {
 		s.keepalive.Reset(keepAlive - idle)
 	}
+	s.mu.Unlock()
 }
 
 func (s *Session) readLoop(buf []byte) {

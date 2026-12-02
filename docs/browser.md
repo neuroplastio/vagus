@@ -137,7 +137,7 @@ export function routeID(key: Uint8Array): Promise<string>;
 export function install(options?: Omit<DialOptions, "signal" | "pass" | "signAdmission" | "clearanceKey" | "onClearance" | "ticket" | "statement" | "certificateHashes" | "now">): void;
 ```
 
-- **`dial(url, options)`:** Connects to `https://<route-id>.<domain>/...`. Pinned sessions disable connection pooling (`allowPooling: false`). `signal` bounds the statement fetch, admission request, challenge callback, and handshake. Aborting after the session connects closes it.
+- **`dial(url, options)`:** Connects to `https://<route-id>.<domain>/...`. Pinned sessions disable connection pooling (`allowPooling: false`). `signal` bounds the statement fetch, admission request, challenge callback, and handshake. Once the session connects, the signal no longer applies: close the session to end it.
 - **`admission`:** For relays configured with `-allow-origins`, requests a single-use ticket from `relayURL` and dials `<ticket>.<route-id>.<domain>`. The relay sends the route's statement with the ticket, so the dial needs no separate statement fetch. See [Browser admission](admission.md).
 - **`pass`, `signAdmission`:** With `admission`, a route's pass skips the challenge; a refused pass falls back to `getChallenge`. See [Passes for known clients](admission.md#passes-for-known-clients).
 - **`clearanceKey`, `onClearance`:** With a challenge, asks the relay for a clearance for the page's key, which the page presents as `pass` afterwards. See [Clearances after a challenge](admission.md#clearances-after-a-challenge).

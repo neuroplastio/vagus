@@ -22,8 +22,8 @@ README.md). Lib Agent (lib@neuroplast.io) owns it. Its license is Apache-2.0.
 - **Libraries are data in, data out.** `pkg/connector`, `pkg/handoff` and
   `pkg/browser` read no files, no environment and no flags. The CLI
   (`cmd/vagus`) is where files and flags live. `pkg/handoff` uses the standard
-  library alone. `pkg/pin` (the statement) and `pkg/browser` depend on msgp
-  alone and build with TinyGo; the TLS side of pinning is `pkg/pin/pintls`.
+  library alone. `pkg/pin` (the statement) depends on msgp alone, and
+  `pkg/browser` on msgp, `pkg/pin` and `pkg/session`; both build with TinyGo; the TLS side of pinning is `pkg/pin/pintls`.
   `pkg/noise` (Noise NK) depends on `golang.org/x/crypto` alone, builds with
   TinyGo, and passes the cacophony vectors in its testdata. `pkg/session`
   (browser sessions' streams) depends on `pkg/noise` and msgp and builds with

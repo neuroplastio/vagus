@@ -194,6 +194,7 @@ export async function ticket(relayURL, url, options = {}) {
 // admit is ticket, returning the route's statement too when the relay sends
 // it: { ticket, statement }.
 async function admit(relayURL, url, { pass, signAdmission, getChallenge, clearanceKey, onClearance, signal } = {}) {
+  signal?.throwIfAborted();
   const api = relayOrigin(relayURL);
   const { target, id } = routeOf(url);
   let refused = "";
@@ -321,6 +322,7 @@ export async function dial(url, {
 // relay at relayURL, as bytes, or null when the relay holds none. Check it
 // with verifyStatement before trusting it.
 export async function fetchStatement(relayURL, id, { signal } = {}) {
+  signal?.throwIfAborted();
   const api = relayOrigin(relayURL);
   if (!ROUTE.test(id)) throw new TypeError("expected a route ID");
   const response = await fetch(new URL("/v1/statements/" + id, api), {
@@ -423,9 +425,10 @@ function reader(b) {
   const r = {
     map() {
       const t = u8();
-      if (t >= 0x80 && t <= 0x8f) return t & 0x0f;
-      if (t === 0xde) return u16();
-      throw new Error("expected a map");
+      const n = t >= 0x80 && t <= 0x8f ? t & 0x0f : t === 0xde ? u16() : -1;
+      if (n < 0) throw new Error("expected a map");
+      if (n > 8) throw new Error("map over its limit");
+      return n;
     },
     array(max) {
       const t = u8();
@@ -464,17 +467,28 @@ function reader(b) {
       } else throw new Error("expected a timestamp");
       return new Date(seconds * 1000 + Math.floor(nanos / 1e6));
     },
-    skip() {
+    // skip passes over any msgpack value, nested no deeper than msgp's
+    // limit in package pin.
+    skip(depth = 0) {
+      if (depth > 4) throw new Error("nested too deep");
       const t = u8();
+      const each = n => { for (; n > 0; n--) r.skip(depth + 1); };
       if (t <= 0x7f || t >= 0xe0 || t === 0xc0 || t === 0xc2 || t === 0xc3) return;
       if (t >= 0xa0 && t <= 0xbf) return void take(t & 0x1f);
-      if (t >= 0x80 && t <= 0x8f) { for (let n = (t & 0x0f) * 2; n > 0; n--) r.skip(); return; }
-      if (t >= 0x90 && t <= 0x9f) { for (let n = t & 0x0f; n > 0; n--) r.skip(); return; }
+      if (t >= 0x80 && t <= 0x8f) return each((t & 0x0f) * 2);
+      if (t >= 0x90 && t <= 0x9f) return each(t & 0x0f);
       const fixed = { 0xcc: 1, 0xcd: 2, 0xce: 4, 0xcf: 8, 0xd0: 1, 0xd1: 2, 0xd2: 4, 0xd3: 8, 0xca: 4, 0xcb: 8, 0xd4: 2, 0xd5: 3, 0xd6: 5, 0xd7: 9, 0xd8: 17 }[t];
       if (fixed) return void take(fixed);
       if (t === 0xc4 || t === 0xd9) return void take(u8());
       if (t === 0xc5 || t === 0xda) return void take(u16());
-      if (t === 0xc7) { const n = u8(); return void take(n + 1); }
+      if (t === 0xc6 || t === 0xdb) return void take(u32());
+      if (t === 0xc7) return void take(u8() + 1);
+      if (t === 0xc8) return void take(u16() + 1);
+      if (t === 0xc9) return void take(u32() + 1);
+      if (t === 0xdc) return each(u16());
+      if (t === 0xdd) return each(u32());
+      if (t === 0xde) return each(u16() * 2);
+      if (t === 0xdf) return each(u32() * 2);
       throw new Error("unexpected msgpack type");
     },
     end() { if (i !== b.length) throw new Error("trailing bytes"); },

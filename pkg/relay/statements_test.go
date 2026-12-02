@@ -21,8 +21,8 @@ import (
 
 // An endpoint's statement is served to any page on the relay's HTTPS
 // listener, replaced by the next, and gone with the link. A statement another
-// key signed is refused. A second link for a held route is refused by name,
-// and a probe claims nothing.
+// key signed is refused. A second link for a held route takes it over from
+// the first, and a probe claims nothing.
 func TestStatementsAndHeldRoutes(t *testing.T) {
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)

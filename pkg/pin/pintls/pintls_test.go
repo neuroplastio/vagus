@@ -63,8 +63,8 @@ func TestClientConfigAcceptsOnlyTheRoutesLeaf(t *testing.T) {
 		t.Fatal("accepted a leaf without the extension")
 	}
 	late := pintls.ClientConfig(route, &tls.Config{Time: func() time.Time { return time.Now().Add(pintls.LeafLifetime) }})
-	if err := handshake(t, leaf, late); !errors.Is(err, pin.ErrNoValidLeaf) && err == nil {
-		t.Fatal("accepted an expired leaf")
+	if err := handshake(t, leaf, late); !errors.Is(err, pin.ErrNoValidLeaf) {
+		t.Fatalf("an expired leaf: %v, want %v", err, pin.ErrNoValidLeaf)
 	}
 }
 

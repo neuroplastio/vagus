@@ -6,8 +6,12 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
+	"slices"
 	"sync"
 	"syscall/js"
+
+	"neuroplast.io/vagus/pkg/session"
 )
 
 // maxQueued bounds the bytes a WebSocket holds for the session to read. An
@@ -30,6 +34,8 @@ type webSocket struct {
 
 var errWebSocketClosed = errors.New("browser: the relay closed the WebSocket")
 
+var _ session.Aborter = (*webSocket)(nil)
+
 // openWebSocket opens url and waits until it is open.
 func openWebSocket(ctx context.Context, url string) (*webSocket, error) {
 	ctor := js.Global().Get("WebSocket")
@@ -50,20 +56,27 @@ func openWebSocket(ctx context.Context, url string) (*webSocket, error) {
 		default:
 		}
 	})
+	arrayBuffer := js.Global().Get("ArrayBuffer")
 	on("message", func(e js.Value) {
-		data := js.Global().Get("Uint8Array").New(e.Get("data"))
 		w.mu.Lock()
 		if w.err == nil {
-			if len(w.buf)-w.off+data.Length() > maxQueued {
+			// Browsers close only with 1000 or 3000–4999.
+			if !e.Get("data").InstanceOf(arrayBuffer) {
+				w.err = errors.New("browser: the relay sent a text message")
+				w.ws.Call("close", 4002)
+			} else if data := js.Global().Get("Uint8Array").New(e.Get("data")); len(w.buf)-w.off+data.Length() > maxQueued {
 				w.err = errors.New("browser: the relay sent past the session's credit")
-				// Browsers close only with 1000 or 3000–4999.
 				w.ws.Call("close", 4008)
 			} else {
-				if w.off > 0 && w.off == len(w.buf) {
-					w.buf, w.off = w.buf[:0], 0
+				// What the session has read goes once it is half the buffer,
+				// so a reader that keeps a few bytes back doesn't hold the
+				// whole session's.
+				if w.off > 0 && w.off >= len(w.buf)/2 {
+					w.buf = w.buf[:copy(w.buf, w.buf[w.off:])]
+					w.off = 0
 				}
-				n := len(w.buf)
-				w.buf = append(w.buf, make([]byte, data.Length())...)
+				n, k := len(w.buf), data.Length()
+				w.buf = slices.Grow(w.buf, k)[:n+k]
 				js.CopyBytesToGo(w.buf[n:], data)
 			}
 		}
@@ -129,14 +142,34 @@ func (w *webSocket) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	err := w.err
 	w.mu.Unlock()
-	if err != nil {
+	// A closing WebSocket drops what it is sent without a word.
+	if err != nil || w.ws.Get("readyState").Int() != 1 {
 		return 0, errWebSocketClosed
 	}
 	w.ws.Call("send", bytesToJS(p))
 	return len(p), nil
 }
 
+// Close closes the WebSocket normally, and Abort without a code, which the
+// relay passes on as a reset. Either ends a Read now, not when the browser's
+// close handshake does.
 func (w *webSocket) Close() error {
-	w.ws.Call("close", 1000)
+	w.end(1000)
 	return nil
+}
+
+func (w *webSocket) Abort() { w.end(0) }
+
+func (w *webSocket) end(code int) {
+	w.mu.Lock()
+	if w.err == nil {
+		w.err = net.ErrClosed
+	}
+	w.mu.Unlock()
+	if code != 0 {
+		w.ws.Call("close", code)
+	} else {
+		w.ws.Call("close")
+	}
+	w.signal()
 }

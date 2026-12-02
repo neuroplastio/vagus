@@ -130,3 +130,18 @@ func TestCloseDoesNotWaitForAStuckPeer(t *testing.T) {
 		t.Fatal("the blocked OpenStream never returned")
 	}
 }
+
+// An OpenStream waiting behind a stuck write gives up when its context does.
+func TestOpenStreamHonoursItsContext(t *testing.T) {
+	it, _ := transports(t)
+	rw := &stuck{aborted: make(chan struct{})}
+	s := newSession(rw, it, true, "/")
+	defer func() { _ = s.Close() }()
+	go func() { _, _ = s.OpenStream(context.Background()) }()
+	time.Sleep(50 * time.Millisecond)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if _, err := s.OpenStream(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("OpenStream behind a stuck write: %v", err)
+	}
+}

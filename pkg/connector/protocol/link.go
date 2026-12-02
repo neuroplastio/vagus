@@ -284,11 +284,19 @@ func OpenSession(ctx context.Context, c *quic.Conn, origin string) (*quic.Stream
 	if err != nil {
 		return nil, err
 	}
-	if err := send(s, &msgSession{Origin: origin}); err != nil {
+	// A connector that stops reading must not hold the relay past ctx.
+	_ = s.SetWriteDeadline(handshakeDeadline(ctx))
+	stop := context.AfterFunc(ctx, func() { _ = s.SetWriteDeadline(time.Now()) })
+	err = send(s, &msgSession{Origin: origin})
+	if !stop() && err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
 		s.CancelRead(0)
 		s.CancelWrite(0)
-		return nil, err
+		return nil, ctxErr(ctx, err)
 	}
+	_ = s.SetWriteDeadline(time.Time{})
 	return s, nil
 }
 
@@ -382,7 +390,8 @@ func (l *Link) Receive(ctx context.Context) (uint32, []byte, error) {
 }
 
 // ReceiveInto reads the next enveloped packet, reusing dst in stream mode when
-// its capacity is sufficient. The returned slice may alias dst.
+// its capacity is sufficient. The returned slice may alias dst. In stream
+// mode ctx is not consulted: a read ends when the link does.
 func (l *Link) ReceiveInto(ctx context.Context, dst []byte) (uint32, []byte, error) {
 	var b []byte
 	var err error

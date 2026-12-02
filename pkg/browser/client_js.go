@@ -243,7 +243,7 @@ type attempt struct {
 
 // race runs webTransport, then webSocket once webTransport has failed or had
 // fallbackAfter, and returns the first session; it closes one that connects
-// later. When both fail, it returns webTransport's error.
+// later. When both fail, it returns both errors.
 func race(ctx context.Context, webTransport, webSocket func(context.Context) (*Session, error)) (*Session, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	results := make(chan attempt, 2)
@@ -262,7 +262,7 @@ func race(ctx context.Context, webTransport, webSocket func(context.Context) (*S
 			go run(webSocket, true)
 		}
 	}
-	var wtErr error
+	var wtErr, wsErr error
 	for {
 		select {
 		case <-timer.C:
@@ -281,16 +281,15 @@ func race(ctx context.Context, webTransport, webSocket func(context.Context) (*S
 				}
 				return r.s, nil
 			}
-			if !r.websocket {
+			if r.websocket {
+				wsErr = r.err
+			} else {
 				wtErr = r.err
 				fallBack()
 			}
 			if running == 0 {
 				cancel()
-				if wtErr != nil {
-					return nil, errors.Join(wtErr, r.err)
-				}
-				return nil, r.err
+				return nil, errors.Join(wtErr, wsErr)
 			}
 		}
 	}
@@ -441,13 +440,13 @@ func dialWebTransport(ctx context.Context, url string, opts Options, hashes [][3
 }
 
 // routeOf is the route ID url names: its host's first label.
-func routeOf(url string) (string, error) {
-	host, ok := strings.CutPrefix(url, "https://")
-	if !ok {
+func routeOf(rawURL string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Scheme != "https" || u.User != nil {
 		return "", errors.New("browser: expected an https:// URL")
 	}
-	route, _, _ := strings.Cut(host, ".")
-	if len(route) != 52 {
+	route, _, _ := strings.Cut(u.Hostname(), ".")
+	if len(route) != 52 || strings.Trim(route, "abcdefghijklmnopqrstuvwxyz234567") != "" {
 		return "", errors.New("browser: the URL's first label is not a route ID")
 	}
 	return route, nil

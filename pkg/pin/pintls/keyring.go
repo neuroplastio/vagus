@@ -81,6 +81,7 @@ func (k *Keyring) Rotate(now time.Time) (changed bool, err error) {
 	}
 	if n := len(k.leaves); n > pin.MaxLeaves {
 		k.leaves = k.leaves[n-pin.MaxLeaves:]
+		changed = true
 	}
 	return changed, nil
 }

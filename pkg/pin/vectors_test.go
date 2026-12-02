@@ -71,6 +71,7 @@ func makeVectors(t *testing.T) []vector {
 	good := signNoise(id, []byte("app data"), []pin.NoiseKey{noiseNow, noiseNext}, current, next)
 	tampered := append([]byte(nil), good...)
 	tampered[len(tampered)-1] ^= 1
+	trailing := append(append([]byte(nil), good...), 0xc0)
 	at := func(d time.Duration) string { return t0.Add(d).Format(time.RFC3339) }
 	nx := func(ns ...pin.NoiseKey) (out []string) {
 		for _, n := range ns {
@@ -97,6 +98,7 @@ func makeVectors(t *testing.T) []vector {
 		{Name: "another key's route", Statement: hex.EncodeToString(sign(other, nil, current)), Route: route, Now: at(day), Want: "wrong-route"},
 		{Name: "a flipped signature bit", Statement: hex.EncodeToString(tampered), Route: route, Now: at(day), Want: "wrong-route"},
 		{Name: "not a statement", Statement: "c0ffee", Route: route, Now: at(day), Want: "malformed"},
+		{Name: "a byte past the statement", Statement: hex.EncodeToString(trailing), Route: route, Now: at(day), Want: "malformed"},
 	}
 }
 

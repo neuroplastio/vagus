@@ -576,6 +576,7 @@ func (r *router) expireRoutes(ctx context.Context) {
 		case now := <-ticker.C:
 			r.mu.Lock()
 			r.statementRate.expire(now)
+			r.sessionRate.expire(now)
 			if r.issuer != nil {
 				r.issuer.expire(now)
 			}

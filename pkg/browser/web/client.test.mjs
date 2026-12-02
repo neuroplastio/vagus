@@ -329,3 +329,14 @@ test("a passed challenge with a key brings a clearance", async t => {
   assert.deepEqual(got, [clearance]);
   await assert.rejects(ticket("https://relay.example", url, { getChallenge: async () => "token", clearanceKey: new Uint8Array(3) }), TypeError);
 });
+
+test("an aborted signal stops ticket and fetchStatement before any request", async t => {
+  const fetched = t.mock.method(globalThis, "fetch", async () => new Response(null, { status: 500 }));
+  const aborted = AbortSignal.abort();
+  const url = "https://" + good.route + ".relay.example/echo";
+  let challenged = false;
+  await assert.rejects(ticket("https://relay.example", url, { getChallenge: async () => { challenged = true; return "t"; }, signal: aborted }), { name: "AbortError" });
+  await assert.rejects(fetchStatement("https://relay.example", good.route, { signal: aborted }), { name: "AbortError" });
+  assert.equal(fetched.mock.callCount(), 0);
+  assert.equal(challenged, false);
+});

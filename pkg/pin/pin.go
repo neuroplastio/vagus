@@ -27,6 +27,7 @@ import (
 	"encoding/base32"
 	"errors"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/tinylib/msgp/msgp"
@@ -139,19 +140,39 @@ func Sign(identity ed25519.PrivateKey, st Statement) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
+var (
+	writers = sync.Pool{New: func() any { return msgp.NewWriterSize(nil, 512) }}
+	readers = sync.Pool{New: func() any { return msgp.NewReaderSize(nil, 512) }}
+)
+
 func encode(b *bytes.Buffer, m msgp.Encodable) error {
-	w := msgp.NewWriter(b)
-	if err := m.EncodeMsg(w); err != nil {
-		return err
+	w := writers.Get().(*msgp.Writer)
+	w.Reset(b)
+	err := m.EncodeMsg(w)
+	if err == nil {
+		err = w.Flush()
 	}
-	return w.Flush()
+	w.Reset(nil)
+	writers.Put(w)
+	return err
 }
 
+// decode decodes b whole into m: a byte past m's map is malformed, as
+// client.mjs holds it.
 func decode(b []byte, m msgp.Decodable) error {
-	r := msgp.NewReader(bytes.NewReader(b))
+	var br bytes.Reader
+	br.Reset(b)
+	r := readers.Get().(*msgp.Reader)
+	r.Reset(&br)
 	r.SetMaxRecursionDepth(4)
 	r.SetMaxStringLength(16)
-	return m.DecodeMsg(r)
+	err := m.DecodeMsg(r)
+	if err == nil && (r.Buffered() > 0 || br.Len() > 0) {
+		err = errMalformed
+	}
+	r.Reset(nil)
+	readers.Put(r)
+	return err
 }
 
 // Open checks that b is a statement signed by the key routeID names, and

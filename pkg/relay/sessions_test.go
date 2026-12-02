@@ -159,6 +159,14 @@ func TestSessionNeedsATicket(t *testing.T) {
 		t.Fatalf("by route ID: %d, %v", status, err)
 	}
 	label := ticket()
+	// A request that isn't a WebSocket spends nothing.
+	req, _ := http.NewRequestWithContext(r.ctx, http.MethodGet, "https://"+r.https+relay.SessionPath+label, nil)
+	req.Header.Set("Origin", origin)
+	if res, err := r.client.Do(req); err != nil || res.StatusCode != http.StatusUpgradeRequired {
+		t.Fatalf("a plain GET: %v %v", res, err)
+	} else {
+		_ = res.Body.Close()
+	}
 	if _, status, err := r.dial(label, "https://other.example"); err == nil || status != http.StatusForbidden {
 		t.Fatalf("from another origin: %d, %v", status, err)
 	}
