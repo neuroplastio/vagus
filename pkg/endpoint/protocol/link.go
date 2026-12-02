@@ -2,7 +2,6 @@
 package protocol
 
 import (
-	"bufio"
 	"context"
 	"crypto"
 	"crypto/ed25519"
@@ -30,22 +29,10 @@ const (
 	ModeDatagram = "datagram"
 )
 
-const (
-	wireStream   byte = 0
-	wireDatagram byte = 1
-
-	verbHello     = "hello"
-	verbChallenge = "challenge"
-	verbProof     = "proof"
-	verbAdmitted  = "admitted"
-	verbDetails   = "details"
-	verbStored    = "stored"
-)
-
 type Link struct {
 	conn       *quic.Conn
 	stream     *quic.Stream
-	reader     *bufio.Reader
+	reader     packetReader
 	mode       string
 	mu         sync.Mutex
 	writeBuf   []byte
@@ -60,33 +47,64 @@ var datagramBufPool = sync.Pool{
 	},
 }
 
-func newLink(c *quic.Conn, s *quic.Stream, mode string) *Link {
+// packetReader is a stream-mode link's buffered reader: the one that decoded
+// its admission, so a packet read ahead with the last control message stays.
+type packetReader interface {
+	io.Reader
+	io.ByteReader
+}
+
+// newLink takes r from the admission. A stream-mode link reads its packets
+// through r until the connection ends, so r never goes back to the pool.
+func newLink(c *quic.Conn, s *quic.Stream, mode string, r *msgp.Reader) *Link {
 	l := &Link{conn: c, stream: s, mode: mode}
 	if mode == ModeStream {
-		l.reader = bufio.NewReaderSize(s, 32*1024)
+		l.reader = r.R
+	} else {
+		putReader(r)
 	}
 	return l
+}
+
+// The pools behind every control stream. A reader's buffer is a stream-mode
+// link's packet buffer, so it is sized for packets.
+var (
+	readers = sync.Pool{New: func() any { return msgp.NewReaderSize(nil, 32*1024) }}
+	writers = sync.Pool{New: func() any { return msgp.NewWriterSize(nil, 512) }}
+)
+
+func getReader(s io.Reader) *msgp.Reader {
+	r := readers.Get().(*msgp.Reader)
+	r.Reset(s)
+	// Every message is one flat map. Its longest string is a field name,
+	// "signature", and msgp holds map keys to the same limit as values.
+	r.SetMaxRecursionDepth(2)
+	r.SetMaxStringLength(16)
+	return r
+}
+
+func putReader(r *msgp.Reader) {
+	r.Reset(nil)
+	readers.Put(r)
+}
+
+// send writes m to s and flushes it.
+func send(s io.Writer, m msgp.Encodable) error {
+	w := writers.Get().(*msgp.Writer)
+	w.Reset(s)
+	err := m.EncodeMsg(w)
+	if err == nil {
+		err = w.Flush()
+	}
+	w.Reset(nil)
+	writers.Put(w)
+	return err
 }
 
 // RouteID returns the DNS label an endpoint can claim with this key.
 func RouteID(key ed25519.PublicKey) string {
 	digest := sha256.Sum256(key)
 	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(digest[:]))
-}
-
-func writeRecord(w io.Writer, b []byte) error {
-	if len(b) > 65535 {
-		return errors.New("oversize record")
-	}
-	record := make([]byte, 2+len(b))
-	binary.BigEndian.PutUint16(record, uint16(len(b)))
-	copy(record[2:], b)
-	_, err := w.Write(record)
-	return err
-}
-
-func readRecord(r io.Reader, max int) ([]byte, error) {
-	return readRecordInto(r, max, nil)
 }
 
 func readRecordInto(r io.Reader, max int, dst []byte) ([]byte, error) {
@@ -123,34 +141,9 @@ func readRecordInto(r io.Reader, max int, dst []byte) ([]byte, error) {
 	return dst, err
 }
 
-// Control messages are bounded MessagePack tuples. Only packet transport uses
-// raw bytes: UDP already supplies the packet boundary in datagram mode, while
-// a stream needs a length to preserve it. Four bytes identify the return path.
-func control(w io.Writer, verb string, b []byte) error {
-	m := msgp.AppendArrayHeader(nil, 2)
-	m = msgp.AppendString(m, verb)
-	return writeRecord(w, msgp.AppendBytes(m, b))
-}
-
-func response(r io.Reader, verb string) ([]byte, error) {
-	b, err := readRecord(r, 512)
-	if err != nil {
-		return nil, err
-	}
-	count, b, err := msgp.ReadArrayHeaderBytes(b)
-	if err != nil || count != 2 {
-		return nil, errors.New("invalid control message")
-	}
-	v, b, err := msgp.ReadStringBytes(b)
-	if err != nil || v != verb {
-		return nil, fmt.Errorf("expected %s", verb)
-	}
-	payload, left, err := msgp.ReadBytesBytes(b, nil)
-	if err != nil || len(left) != 0 {
-		return nil, errors.New("invalid control payload")
-	}
-	return payload, nil
-}
+// Packets travel as raw bytes, not msgpack: UDP supplies a packet's boundary
+// in datagram mode, and a stream needs only a length to keep it. Four bytes
+// name the return path.
 
 func challenge(c *quic.Conn, nonce []byte, mode string) ([]byte, error) {
 	state := c.ConnectionState().TLS
@@ -165,7 +158,19 @@ func handshakeDeadline(ctx context.Context) time.Time {
 	return d
 }
 
+// ctxErr is ctx's error once ctx has ended, which the stream's deadline turned
+// into err, and err otherwise.
+func ctxErr(ctx context.Context, err error) error {
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
+	return err
+}
+
 func Prove(ctx context.Context, c *quic.Conn, mode string, signer crypto.Signer, key ed25519.PublicKey) (*Link, error) {
+	if mode != ModeStream && mode != ModeDatagram {
+		return nil, fmt.Errorf("unknown framing %q", mode)
+	}
 	s, err := c.OpenStreamSync(ctx)
 	if err != nil {
 		return nil, err
@@ -175,38 +180,34 @@ func Prove(ctx context.Context, c *quic.Conn, mode string, signer crypto.Signer,
 	}
 	stop := context.AfterFunc(ctx, func() { _ = s.SetDeadline(time.Now()) })
 	defer stop()
-	if err = control(s, verbHello, append([]byte{wireMode(mode)}, key...)); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
+	r := getReader(s)
+	held := false
+	defer func() {
+		if !held {
+			putReader(r)
 		}
-		return nil, err
+	}()
+	if err := send(s, &msgHello{Mode: mode, Key: key}); err != nil {
+		return nil, ctxErr(ctx, err)
 	}
-	nonce, err := response(s, verbChallenge)
-	if err != nil || len(nonce) != 32 {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, errors.New("missing admission challenge")
+	var ch msgChallenge
+	if err := ch.DecodeMsg(r); err != nil || len(ch.Nonce) != 32 {
+		return nil, ctxErr(ctx, errors.New("missing admission challenge"))
 	}
-	transcript, err := challenge(c, nonce, mode)
+	transcript, err := challenge(c, ch.Nonce, mode)
 	if err != nil {
 		return nil, err
 	}
-	proof, err := signer.Sign(rand.Reader, transcript, crypto.Hash(0))
+	sig, err := signer.Sign(rand.Reader, transcript, crypto.Hash(0))
 	if err != nil {
 		return nil, err
 	}
-	if err = control(s, verbProof, proof); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, err
+	if err := send(s, &msgProof{Signature: sig}); err != nil {
+		return nil, ctxErr(ctx, err)
 	}
-	if _, err = response(s, verbAdmitted); err != nil {
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-		return nil, err
+	var ok msgAdmitted
+	if err := ok.DecodeMsg(r); err != nil {
+		return nil, ctxErr(ctx, err)
 	}
 	if !stop() {
 		return nil, ctx.Err()
@@ -214,7 +215,8 @@ func Prove(ctx context.Context, c *quic.Conn, mode string, signer crypto.Signer,
 	if err := s.SetDeadline(time.Time{}); err != nil {
 		return nil, err
 	}
-	return newLink(c, s, mode), nil
+	held = true
+	return newLink(c, s, mode, r), nil
 }
 
 func Admit(ctx context.Context, c *quic.Conn) (*Link, string, error) {
@@ -225,43 +227,40 @@ func Admit(ctx context.Context, c *quic.Conn) (*Link, string, error) {
 	if err := s.SetDeadline(handshakeDeadline(ctx)); err != nil {
 		return nil, "", err
 	}
-	hello, err := response(s, verbHello)
-	if err != nil || len(hello) != 33 || (hello[0] != wireStream && hello[0] != wireDatagram) {
+	r := getReader(s)
+	held := false
+	defer func() {
+		if !held {
+			putReader(r)
+		}
+	}()
+	var hello msgHello
+	if err := hello.DecodeMsg(r); err != nil || len(hello.Key) != ed25519.PublicKeySize || (hello.Mode != ModeStream && hello.Mode != ModeDatagram) {
 		return nil, "", errors.New("invalid hello")
 	}
-	mode := ModeStream
-	if hello[0] == wireDatagram {
-		if !c.ConnectionState().SupportsDatagrams.Remote {
-			return nil, "", errors.New("peer does not support datagrams")
-		}
-		mode = ModeDatagram
+	if hello.Mode == ModeDatagram && !c.ConnectionState().SupportsDatagrams.Remote {
+		return nil, "", errors.New("peer does not support datagrams")
 	}
 	var nonce [32]byte
-	if _, err = rand.Read(nonce[:]); err != nil {
+	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, "", err
 	}
-	if err = control(s, verbChallenge, nonce[:]); err != nil {
+	if err := send(s, &msgChallenge{Nonce: nonce[:]}); err != nil {
 		return nil, "", err
 	}
-	sig, err := response(s, verbProof)
+	var proof msgProof
+	if err := proof.DecodeMsg(r); err != nil {
+		return nil, "", errors.New("invalid proof")
+	}
+	transcript, err := challenge(c, nonce[:], hello.Mode)
 	if err != nil {
 		return nil, "", err
 	}
-	transcript, err := challenge(c, nonce[:], mode)
-	if err != nil {
-		return nil, "", err
-	}
-	if !ed25519.Verify(hello[1:], transcript, sig) {
+	if !ed25519.Verify(hello.Key, transcript, proof.Signature) {
 		return nil, "", errors.New("invalid endpoint signature")
 	}
-	return newLink(c, s, mode), RouteID(hello[1:]), nil
-}
-
-func wireMode(mode string) byte {
-	if mode == ModeDatagram {
-		return wireDatagram
-	}
-	return wireStream
+	held = true
+	return newLink(c, s, hello.Mode, r), RouteID(hello.Key), nil
 }
 
 func (l *Link) Send(id uint32, p []byte) error {
@@ -346,7 +345,7 @@ func (l *Link) ReceiveInto(ctx context.Context, dst []byte) (uint32, []byte, err
 
 // Confirm completes admission after the relay reserves the route ID.
 func (l *Link) Confirm() error {
-	if err := control(l.stream, verbAdmitted, nil); err != nil {
+	if err := send(l.stream, &msgAdmitted{}); err != nil {
 		return err
 	}
 	return l.stream.SetDeadline(time.Time{})
@@ -373,15 +372,15 @@ func Ping(ctx context.Context, c *quic.Conn) (time.Duration, error) {
 	}
 	stop := context.AfterFunc(ctx, func() { _ = s.SetDeadline(time.Now()) })
 	defer stop()
+	r := getReader(s)
+	defer putReader(r)
 	start := time.Now()
-	if err := control(s, verbHello, append([]byte{wireStream}, key...)); err != nil {
-		return 0, err
+	if err := send(s, &msgHello{Mode: ModeStream, Key: key}); err != nil {
+		return 0, ctxErr(ctx, err)
 	}
-	if nonce, err := response(s, verbChallenge); err != nil || len(nonce) != 32 {
-		if ctx.Err() != nil {
-			return 0, ctx.Err()
-		}
-		return 0, errors.New("missing admission challenge")
+	var ch msgChallenge
+	if err := ch.DecodeMsg(r); err != nil || len(ch.Nonce) != 32 {
+		return 0, ctxErr(ctx, errors.New("missing admission challenge"))
 	}
 	return time.Since(start), nil
 }
@@ -405,21 +404,21 @@ func (l *Link) Publish(ctx context.Context, details []byte) error {
 	}
 	stop := context.AfterFunc(ctx, func() { _ = s.SetDeadline(time.Now()) })
 	defer stop()
-	if err := control(s, verbDetails, details); err != nil {
-		return err
+	if err := send(s, &msgDetails{Body: details}); err != nil {
+		return ctxErr(ctx, err)
 	}
 	_ = s.Close()
-	if _, err := response(s, verbStored); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		return err
+	r := getReader(s)
+	defer putReader(r)
+	var stored msgStored
+	if err := stored.DecodeMsg(r); err != nil {
+		return ctxErr(ctx, err)
 	}
 	return nil
 }
 
 // AcceptDetails waits for an endpoint's next published details and
-// acknowledges them once store has kept them.
+// acknowledges them once store has kept them. store owns the slice.
 func AcceptDetails(ctx context.Context, c *quic.Conn, store func([]byte)) error {
 	s, err := c.AcceptStream(ctx)
 	if err != nil {
@@ -429,24 +428,14 @@ func AcceptDetails(ctx context.Context, c *quic.Conn, store func([]byte)) error 
 	if err := s.SetDeadline(handshakeDeadline(ctx)); err != nil {
 		return err
 	}
-	b, err := readRecord(s, MaxDetails+16)
-	if err != nil {
-		return err
+	r := getReader(s)
+	defer putReader(r)
+	var d msgDetails
+	if err := d.DecodeMsg(r); err != nil || len(d.Body) == 0 || len(d.Body) > MaxDetails {
+		return errors.New("invalid details")
 	}
-	count, b, err := msgp.ReadArrayHeaderBytes(b)
-	if err != nil || count != 2 {
-		return errors.New("invalid details message")
-	}
-	v, b, err := msgp.ReadStringBytes(b)
-	if err != nil || v != verbDetails {
-		return errors.New("expected details")
-	}
-	details, left, err := msgp.ReadBytesBytes(b, nil)
-	if err != nil || len(left) != 0 || len(details) == 0 || len(details) > MaxDetails {
-		return errors.New("invalid details payload")
-	}
-	store(details)
-	if err := control(s, verbStored, nil); err != nil {
+	store(d.Body)
+	if err := send(s, &msgStored{}); err != nil {
 		return err
 	}
 	return s.Close()

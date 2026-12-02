@@ -16,9 +16,8 @@ func BenchmarkWriteReadRecord(b *testing.B) {
 	b.ResetTimer()
 	for range b.N {
 		buf.Reset()
-		if err := writeRecord(&buf, payload); err != nil {
-			b.Fatal(err)
-		}
+		buf.Write([]byte{byte(len(payload) >> 8), byte(len(payload))})
+		buf.Write(payload)
 		got, err := readRecordInto(&buf, 65535, dst)
 		if err != nil || len(got) != len(payload) {
 			b.Fatal(err)

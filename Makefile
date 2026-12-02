@@ -1,4 +1,4 @@
-.PHONY: build test bench lint check
+.PHONY: build test bench lint check generate
 
 build:
 	go build -o vagus ./cmd/vagus
@@ -20,6 +20,10 @@ lint:
 	cd pkg/browser && GOOS=js GOARCH=wasm golangci-lint run ./...
 
 check: test lint browser-example
+
+# Regenerates msgp codecs with the msgp that mise.toml pins.
+generate:
+	go -C pkg/endpoint generate ./...
 
 # A self-contained page for a WebTransport bidirectional stream echo backend.
 BROWSER_OUT ?= build/browser

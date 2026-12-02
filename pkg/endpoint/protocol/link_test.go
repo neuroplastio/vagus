@@ -219,3 +219,44 @@ func TestProveHonorsContextCancellation(t *testing.T) {
 		t.Fatal("Prove did not unblock on context cancellation")
 	}
 }
+
+// A hello that claims a gigabyte key fails before the relay allocates it.
+func TestAdmitRefusesOversizeHello(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cert, roots := testCert(t)
+	ln, err := quic.ListenAddr("127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{protocol.ALPN}, MinVersion: tls.VersionTLS13}, protocol.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	admitErr := make(chan error, 1)
+	go func() {
+		c, err := ln.Accept(ctx)
+		if err != nil {
+			admitErr <- err
+			return
+		}
+		defer func() { _ = c.CloseWithError(0, "") }()
+		_, _, err = protocol.Admit(ctx, c)
+		admitErr <- err
+	}()
+	c, err := quic.DialAddr(ctx, ln.Addr().String(), &tls.Config{ServerName: "control.test", RootCAs: roots, NextProtos: []string{protocol.ALPN}, MinVersion: tls.VersionTLS13}, protocol.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = c.CloseWithError(0, "") }()
+	s, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// {"mode": "stream", "key": bin32 of 1 GiB}, with only the header sent.
+	hello := []byte{0x82, 0xa4, 'm', 'o', 'd', 'e', 0xa6, 's', 't', 'r', 'e', 'a', 'm', 0xa3, 'k', 'e', 'y', 0xc6, 0x40, 0, 0, 0}
+	if _, err := s.Write(hello); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-admitErr; err == nil {
+		t.Fatal("admitted an oversize hello")
+	}
+}
