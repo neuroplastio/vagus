@@ -2,17 +2,18 @@
 group: Guides
 order: 30
 nav: Go integration
-description: embed the relay or the connector, and pin your service's certificate
+description: Embed the connector or relay in Go programs and manage pinned leaf certificates with pkg/pin/pintls
 ---
 
-# Embed the outbound connector
+# Go integration
 
-Applications can expose an existing QUIC listener by importing `neuroplast.io/vagus/pkg/endpoint`. Supply a persistent Ed25519 `crypto.Signer`, the TLS trust configuration for your relay, and the UDP address of your listener. Call `endpoint.Dial`, then `ForwardUDP`. Your application owns the backend listener and its shutdown context; `neuroplast.io/vagus/pkg/pin/pintls` gives it certificates its clients can pin to the route ID ([below](#pinning-your-services-certificate)).
+Go services can embed the connector via `neuroplast.io/vagus/pkg/endpoint` to expose an existing QUIC listener without running a separate sidecar process. Supply a persistent Ed25519 `crypto.Signer`, a `*tls.Config` trusting your relay, and the backend UDP address, then call `endpoint.Dial` and `ForwardUDP`. Use `neuroplast.io/vagus/pkg/pin/pintls` to generate and rotate leaf certificates that clients pin to the route ID (see [Pinning the service certificate](#pinning-the-service-certificate)).
 
-## Add the module
+Go programs can also embed the relay via `neuroplast.io/vagus/pkg/relay`.
 
-The connector is a Go module of its own, so a service that embeds it doesn't
-pull in the relay or the CLI:
+## Modules
+
+Each library ships as a dedicated Go module so services pull only what they use:
 
 ```sh
 go get neuroplast.io/vagus/pkg/endpoint@latest
@@ -20,7 +21,7 @@ go get neuroplast.io/vagus/pkg/endpoint@latest
 
 ```mermaid
 flowchart LR
-    app["Your Go application"] --> endpoint["pkg/endpoint"]
+    app["Go application"] --> endpoint["pkg/endpoint"]
     cli["vagus connect"] --> endpoint
     endpoint --> protocol["pkg/endpoint/protocol"]
     relay["pkg/relay"] --> protocol
@@ -28,16 +29,9 @@ flowchart LR
     browser -. "syscall/js" .-> bridge["pkg/browser/web/client.mjs"]
 ```
 
-`pkg/relay` belongs to the root module, `neuroplast.io/vagus`.
+`pkg/relay` lives in the root module `neuroplast.io/vagus`. For browser-side Go and TinyGo Wasm clients (`neuroplast.io/vagus/pkg/browser`), see [Browser client](browser.md). For native peer invitations (`neuroplast.io/vagus/pkg/handoff`), see [Embed the Go package](native-handoff.md#embed-the-go-package).
 
-For browser-side Go/TinyGo Wasm clients (`neuroplast.io/vagus/pkg/browser`), see [Browser integration](browser.md).
-
-`relay.ServeHTTPS` accepts a TCP listener and `relay.HTTPSOptions`. It
-always serves the routes' statements there; set `Admission` to a browser
-policy, `NativeHandoff` to enable native offers, or both. See the
-[native client API](native-handoff.md#embed-it).
-
-## API reference
+## Embed the connector
 
 ### `pkg/endpoint`
 
@@ -69,26 +63,16 @@ func (e *Endpoint) RTT() time.Duration
 func (e *Endpoint) Close() error
 ```
 
-- **`RouteID`:** Returns the lowercase, unpadded base32 encoding of `SHA-256(key)`. Use this to derive your service's public `<route-id>.<domain>` hostname before issuing or requesting its application certificate.
-- **`Dial`:**
-  - `address`: Relay control `host:port`.
-  - `config`: Non-nil `*tls.Config` used to authenticate the relay's control certificate. `Dial` clones `config` and enforces `MinVersion = tls.VersionTLS13` and `NextProtos = []string{"vagus/1"}`.
-  - `signer`: Non-nil `crypto.Signer` whose public key is an `ed25519.PublicKey` (for example an `ed25519.PrivateKey` or HSM-backed signer).
-  - `mode`: `endpoint.ModeStream` or `endpoint.ModeDatagram`.
-  - The caller is responsible for calling `e.Close()`.
-  - Takes the route over from any link the relay already holds for this key, such as your own from before a restart, which the relay would otherwise keep until it timed out. Returns `ErrRelayFull` when the relay serves no more endpoints.
-- **`Probe`:** Times one admission exchange with a relay without claiming a route, for ranking sites before registering.
-- **`Publish`:** Replaces the statement the relay serves for this route at `GET /v1/statements/<route-id>` on its HTTPS listener, at most `MaxStatement` bytes: `Keyring.Statement` from [`pin/pintls`](#pinning-your-services-certificate). It must be signed by this endpoint's key, or `Publish` returns `ErrStatementRefused`, and the relay refuses it too. Publish again after a reconnect and whenever the keyring rotates.
-- **`Done` / `Err` / `RTT`:** `Done` is closed when the link ends, `Err` says why, and `RTT` is the link's smoothed round-trip time. `Err` is `ErrReplaced` when a newer link proved the same key and took the route over: another connector runs with this identity. Don't dial again on `ErrReplaced`, or the two connectors take the route from each other for ever; stop, and report it.
-- **`ForwardUDP`:**
-  - Call **once** per `*Endpoint`.
-  - `backend` must be a concrete `*net.UDPAddr` with a non-unspecified IP and non-zero port.
-  - Opens one dedicated connected UDP socket per client route ID and blocks until `ctx` is canceled or the held control link disconnects.
-  - On return, closes all backend peer sockets and waits for reader goroutines to exit.
+- **`RouteID`:** Returns the 52-character lowercase unpadded base32 encoding of `SHA-256(key)`. Use it to derive `<route-id>.<domain>`.
+- **`Dial`:** Connects to the relay control `host:port`. `config` must be non-nil and authenticates the relay certificate. `Dial` clones it and enforces `MinVersion = tls.VersionTLS13` and `NextProtos = []string{"vagus/1"}`. `signer` must be a non-nil `crypto.Signer` with an `ed25519.PublicKey` (such as an `ed25519.PrivateKey` or an HSM-backed signer). `mode` is `endpoint.ModeStream` or `endpoint.ModeDatagram`. The caller must call `e.Close()`. `Dial` takes over any existing control link holding the same route ID on the relay, so a restarted service recovers without waiting for idle timeout. Returns `ErrRelayFull` when the relay is at its connector limit.
+- **`Probe`:** Measures one control round trip without claiming a route, useful for ranking relay sites before dialing.
+- **`Publish`:** Replaces the statement served at `GET /v1/statements/<route-id>` on the relay's HTTPS listener (up to `MaxStatement` bytes, from `Keyring.Statement` in [Pinning the service certificate](#pinning-the-service-certificate)). The statement must be signed by this connector's identity key, or `Publish` returns `ErrStatementRefused` (the relay verifies this as well). Republish after every reconnect and every keyring rotation.
+- **`Done` / `Err` / `RTT`:** `Done` closes when the control link ends, `Err` reports why, and `RTT` returns the link's smoothed round-trip time. `Err` returns `ErrReplaced` if a newer control link proved the same identity key and took over the route. Do not reconnect automatically on `ErrReplaced`, or two connectors with the same key will repeatedly displace each other. Stop and report the conflict.
+- **`ForwardUDP`:** Call once per `*Endpoint`. `backend` must be a concrete `*net.UDPAddr` with a non-unspecified IP and non-zero port. Opens one connected UDP socket per client return-route ID and blocks until `ctx` cancels or the control link closes. Closes all backend sockets and waits for reader goroutines before returning.
 
-## Embedding a connector beside a QUIC server
+### Example: embedded connector
 
-A common pattern is embedding `pkg/endpoint` in the same process as your QUIC / HTTP/3 / WebTransport server so the server exposes itself through a relay without running a separate sidecar binary:
+Run `pkg/endpoint` in the same process as your QUIC, HTTP/3, or WebTransport server:
 
 ```go
 package main
@@ -164,13 +148,11 @@ func main() {
 }
 ```
 
-> **Note:** Your backend QUIC listener on `127.0.0.1:4443` manages its own application `*tls.Config`, ALPNs, client authentication, and HTTP/3 or WebTransport handlers. `pkg/endpoint` never inspects or terminates application TLS.
+Your backend QUIC listener on `127.0.0.1:4443` manages its own application `*tls.Config`, ALPNs, client authentication, and HTTP/3 or WebTransport handlers. `pkg/endpoint` never inspects or terminates application TLS.
 
-## Pinning your service's certificate
+## Pinning the service certificate
 
-Package `neuroplast.io/vagus/pkg/pin/pintls` makes the service's leaf
-certificates from its identity key, so any client that knows the route ID can
-check them, and the relay can't stand in for the service:
+Package `neuroplast.io/vagus/pkg/pin/pintls` generates and rotates leaf certificates signed by the service's Ed25519 identity key so clients verify the service against its route ID without trusting the relay:
 
 ```go
 leaves := pintls.NewKeyring(identity) // the same ed25519.PrivateKey as Dial's
@@ -195,31 +177,21 @@ if err := ep.Publish(ctx, statement); err != nil {
 }
 ```
 
-- **`NewKeyring(identity)`, `Rotate(now)`:** leaves are ECDSA P-256 and valid
-  for 13 days; `Rotate` makes the next one when the newest has under 6 days
-  left and drops expired ones. When it reports a change, publish a new
-  statement.
-- **`Certificate(now)`:** the leaf to present: the current one until it has
-  under a day left, then the next, which the statement has listed for days.
-- **`Statement(data)`:** the signed statement for every leaf held, with `data`
-  of your own; browsers check it against the route ID.
-- **`State()`, `Restore(identity, state)`:** save the leaves across restarts,
-  so a restart doesn't present a leaf no published statement lists yet. The
-  state holds the leaves' private keys: store it as you store the identity.
-  After a `Restore`, `Rotate` reports a change if it dropped or made a leaf.
-- **`ClientConfig(routeID, base)`:** for a Go client: accepts the server only
-  if its leaf carries the route key's signature, valid now, in place of a CA
-  chain. It requires TLS 1.3 and takes the time from `base.Time` when set.
+- **`NewKeyring(identity)` / `Rotate(now)`:** Creates self-signed ECDSA P-256 leaf certificates valid for 13 days. `Rotate` generates the next leaf when the newest leaf has under 6 days remaining and drops expired leaves. Publish a new statement whenever `Rotate` reports a change.
+- **`Certificate(now)`:** Returns the active leaf to serve. It keeps serving the current leaf until under 24 hours remain, then switches to the next leaf (which has already appeared in published statements for days).
+- **`Statement(data)`:** Encodes and signs a statement covering every leaf in the keyring plus optional application data (up to 2 KiB).
+- **`State()` / `Restore(identity, state)`:** Persists leaf certificates and their private keys across restarts so the service does not present an unannounced leaf after reboot. Protect serialized state like the identity key. After `Restore`, calling `Rotate` reports a change if it drops expired leaves or generates a new one.
+- **`ClientConfig(routeID, base)`:** Configures a Go TLS client to require TLS 1.3 and accept only a server leaf signed by `routeID`'s identity key and valid at `base.Time` (or `time.Now()`), replacing CA chain verification:
 
 ```go
+// The server name is <route-id>.<domain>: the relay routes by it.
 cfg := pintls.ClientConfig(routeID, &tls.Config{NextProtos: []string{"h3"}})
-conn, err := quic.DialAddr(ctx, "relay.example.com:443", cfg, nil)
+conn, err := quic.DialAddr(ctx, routeID+".relay.example.com:443", cfg, nil)
 ```
 
-Package `neuroplast.io/vagus/pkg/pin` is the statement on its own, for code
-that only reads one (it builds under TinyGo): `Verify(statement, routeID,
-now)` returns the leaves valid now and the application's data, or
-`ErrWrongRoute`, `ErrNoValidLeaf` or an error for a malformed statement.
+For clients that only verify statements (including TinyGo Wasm), import `neuroplast.io/vagus/pkg/pin` directly. `pin.Verify(statement, routeID, now)` returns the currently valid leaves and application data, or `ErrWrongRoute`, `ErrNoValidLeaf`, or a malformed-statement error.
+
+## Embed the relay
 
 ### `pkg/relay`
 
@@ -249,17 +221,34 @@ func ServeAdmitted(
     https net.Listener,
     policy Admission,
 ) error
+
+type HTTPSOptions struct {
+    Admission     *Admission // ticket-only routing when set
+    NativeHandoff bool
+}
+
+func ServeHTTPS(
+    ctx context.Context,
+    public *net.UDPConn,
+    control net.PacketConn,
+    domain string,
+    cert tls.Certificate,
+    https net.Listener,
+    options HTTPSOptions,
+) error
+
+const StatementPath = "/v1/statements/"
 ```
 
-- **Socket ownership:** The caller creates and closes `public` (client-facing UDP socket) and `controlSocket` (endpoint-facing UDP socket). In `ServeAdmitted`, `https` is closed when the admission server stops.
-- **`domain`:** Routing DNS suffix without a port (trailing `.` is trimmed; empty values or values containing `:`, `/`, `*`, or spaces return an error).
-- **`certificate`:** TLS 1.3 certificate presented on `controlSocket` with ALPN `vagus/1` (and on `https` in `ServeAdmitted`).
-- **`Admission`:** Enables ticket-only browser admission for every attached endpoint (see [Browser route admission](admission.md)).
-- **Lifecycle:** Blocks reading from `public` until `ctx` is canceled or `public` returns a read error. Canceling `ctx` triggers an immediate read deadline on `public`, closes active control connections with `"relay stopped"`, and waits for background relay goroutines to finish before returning.
+To serve route statements, browser admission, native handoff, or any combination on one HTTPS listener, call `relay.ServeHTTPS` with a TCP `net.Listener` and `relay.HTTPSOptions` (`Admission`, `NativeHandoff`). `ServeHTTPS` always serves route statements at `/v1/statements/<route-id>`.
 
-## Embedding the relay
+- **Socket ownership:** The caller creates and closes `public` (client-facing UDP) and `controlSocket` (connector-facing UDP). In `ServeAdmitted` and `ServeHTTPS`, the HTTPS listener closes when the HTTP server stops.
+- **`domain`:** Routing DNS suffix without a port. Trailing dots are trimmed. Empty strings or strings containing `:`, `/`, `*`, or spaces return an error.
+- **`certificate`:** TLS 1.3 certificate served on `controlSocket` with ALPN `vagus/1` and on `https` when enabled.
+- **`Admission`:** Enables ticket-only [browser admission](admission.md) for all attached connectors.
+- **Lifecycle:** Blocks reading from `public` until `ctx` cancels or `public` returns a read error. Context cancellation sets an immediate read deadline on `public`, closes active control links with `"relay stopped"`, and waits for relay goroutines to finish before returning.
 
-To host the relay inside your own Go daemon:
+### Example: embedded relay
 
 ```go
 package main
@@ -308,9 +297,9 @@ func main() {
 
 ## Integration testing pattern
 
-See [`pkg/relay/relay_test.go`](../pkg/relay/relay_test.go) for a complete in-process test harness that:
+[`pkg/relay/relay_test.go`](../pkg/relay/relay_test.go) demonstrates an in-process test harness:
 
 1. Allocates three ephemeral loopback UDP sockets (`public`, `control`, `backend`).
-2. Issues separate self-signed certificates for the relay control connection and the backend application hostname (`endpoint.RouteID(pub) + ".relay.test"`).
-3. Runs `relay.Serve`, `endpoint.Dial` + `ForwardUDP`, and a `quic.Listen` backend concurrently under a shared timeout context.
-4. Dials through `public` using v1-only or v2-only peers for each framing mode and verifies end-to-end TLS authentication against the backend certificate.
+2. Generates separate self-signed certificates for the relay control listener and the backend hostname (`endpoint.RouteID(pub) + ".relay.test"`).
+3. Runs `relay.Serve`, `endpoint.Dial` with `ForwardUDP`, and a `quic.Listen` backend concurrently under one timeout context.
+4. Dials through `public` with QUIC v1-only and v2-only peers across both framing modes, verifying end-to-end TLS authentication against the backend certificate.

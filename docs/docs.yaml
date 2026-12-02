@@ -1,4 +1,4 @@
 # vagus's docs as its website shows them: the README is the overview,
 # and each page in this directory says where it goes in its front matter.
 name: vagus
-description: "vagus puts a QUIC service behind a public relay without giving the relay your traffic."
+description: "WebTransport QUIC relay for browsers and tailnet handoff for native peers."

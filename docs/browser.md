@@ -2,106 +2,73 @@
 group: Guides
 order: 10
 nav: Browser client
-description: JavaScript, TypeScript and TinyGo, with the route ID as the pin
+description: Connect browsers over WebTransport using JavaScript, TypeScript, or TinyGo Wasm with route-ID certificate pinning
 ---
 
-# Browser client (JavaScript, TypeScript and TinyGo)
+# Browser client
 
-The browser client opens WebTransport sessions to a service behind a vagus
-relay, and pins the service's certificate to its route ID, so the relay can't
-answer in the service's place. It comes in two layers:
+The browser client opens WebTransport sessions to a service behind a vagus relay and pins the service's leaf certificate to its route ID so the relay cannot impersonate the service. It ships in two layers:
 
-- **`pkg/browser/web/client.mjs`** (with `client.d.mts` for TypeScript): an
-  ES module over the browser's `WebTransport`. Use it directly from
-  JavaScript, or as the bridge a Wasm module calls.
-- **`pkg/browser`** (module `neuroplast.io/vagus/pkg/browser`, built with
-  `//go:build js && wasm`): `Dial`, `Session` and `Stream`
-  (`io.ReadWriteCloser` with `CloseWrite`) for TinyGo or Go Wasm. It depends
-  on `pkg/pin` and msgp alone.
+- **`pkg/browser/web/client.mjs`** (with `client.d.mts` for TypeScript): a zero-dependency ES module wrapping `WebTransport`. Use it directly from JavaScript or TypeScript, or load it as the bridge for a Wasm module.
+- **`pkg/browser`** (module `neuroplast.io/vagus/pkg/browser`, build tag `//go:build js && wasm`): provides `Dial`, `Session`, and `Stream` (`io.ReadWriteCloser` with `CloseWrite`) for TinyGo or Go Wasm. It depends only on `pkg/pin` and `msgp`.
 
 ```mermaid
 flowchart LR
     subgraph Browser["Browser (HTTPS or localhost)"]
         wasm["TinyGo / Go Wasm<br/>pkg/browser"]
         bridge["web/client.mjs<br/>dial, statement"]
-        wt["WebTransport<br/>pinned to the route"]
+        wt["WebTransport<br/>pinned to route ID"]
     end
     relay["vagus relay<br/>serves statements,<br/>forwards QUIC"]
-    service["your service<br/>presents the pinned leaf"]
+    service["QUIC service<br/>presents pinned leaf"]
 
     wasm -- "syscall/js" --> bridge
     bridge -- "GET /v1/statements/&lt;route-id&gt;" --> relay
     bridge --> wt
-    wt -- "QUIC through the relay" --> relay
+    wt -- "QUIC through relay" --> relay
     relay -. "datagrams, untouched" .-> service
 ```
 
 ## Pinning
 
-A service behind vagus presents leaf certificates its identity key signed,
-and publishes a statement listing their hashes (see
-[Security](security.md#pinning-the-route-id-authenticates-the-service)).
-`dial` pins in the first way the options allow:
+A service behind vagus presents short-lived leaf certificates signed by its identity key and publishes a statement listing their hashes (see [Certificate pinning](security.md#certificate-pinning)). `dial` selects the first pinning source provided in its options:
 
 1. **`certificateHashes`:** SHA-256 digests the page already trusts.
-2. **`statement`:** the route's statement as bytes, from the page's own
-   channel (its server, an invitation, a QR code). `dial` checks it against
-   the route ID in the URL.
-3. **`relayURL`:** `dial` fetches the statement from the relay's HTTPS
-   origin and checks it the same way.
+2. **`statement`:** Raw statement bytes delivered through an out-of-band channel (the application's own server, an invitation, or a QR code), verified against the route ID in the URL.
+3. **`relayURL`:** Fetches the statement from the relay's HTTPS origin and verifies it against the route ID.
 
-With none of them, `dial` refuses, unless the page sets
-`trustRelayOperator: true`: then it dials with browser PKI, and trusts the
-relay's operator, who controls DNS for the relay's domain and can get a CA
-certificate for any name under it.
+If none of these options is provided, `dial` refuses unless `trustRelayOperator: true` is set. Setting `trustRelayOperator: true` uses browser Web PKI instead of pinning, which trusts the relay operator (who controls DNS for the relay domain and can obtain CA certificates under it).
 
-A refusal is a `VagusError` whose `code` says why:
+Refusals reject with a `VagusError` whose `code` identifies the cause:
 
 | `code` | Meaning |
 | --- | --- |
-| `no-statement` | The relay holds no statement for the route, or there was nothing to pin and no `trustRelayOperator` |
-| `wrong-route` | The statement isn't signed by the key the route ID names |
-| `no-valid-leaf` | No certificate the statement lists is valid now (a page away for two weeks needs the service to have published since) |
-| `malformed` | The bytes aren't a statement |
-| `no-webtransport` | This browser has no WebTransport |
-| `no-hash-pinning` | This browser's WebTransport ignores `serverCertificateHashes`, so a pinned dial would silently fall back to Web PKI |
-| `no-ed25519` | This browser's WebCrypto can't check Ed25519 (JavaScript check only) |
+| `no-statement` | The relay holds no statement for the route, or no pinning source and no `trustRelayOperator` were supplied |
+| `wrong-route` | The statement was not signed by the key matching the route ID |
+| `no-valid-leaf` | No certificate listed in the statement is valid now (a client offline for two weeks needs a fresh statement) |
+| `malformed` | The bytes are not a valid statement |
+| `no-webtransport` | The browser does not implement `WebTransport` |
+| `no-hash-pinning` | The browser's `WebTransport` ignores `serverCertificateHashes`, which would silently fall back to Web PKI |
+| `no-ed25519` | The browser's WebCrypto API does not support Ed25519 (JavaScript verification path only) |
 
-In TinyGo, `pkg/browser` checks the statement in Go with `pkg/pin` and hands
-`client.mjs` only the verified hashes; it returns `pin.ErrWrongRoute`,
-`pin.ErrNoValidLeaf`, `browser.ErrNoStatement`, `browser.ErrNoWebTransport`
-and `browser.ErrNoHashPinning` by name. Both checks run the same test
-vectors.
+In TinyGo and Go Wasm, `pkg/browser` verifies statements in Go using `pkg/pin` and passes only verified hashes to `client.mjs`. It returns `pin.ErrWrongRoute`, `pin.ErrNoValidLeaf`, `browser.ErrNoStatement`, `browser.ErrNoWebTransport`, and `browser.ErrNoHashPinning`. Both the Go and JavaScript verifiers pass the same shared test vectors (`pkg/pin/testdata/vectors.json`).
 
-**Hash pinning is checked, not assumed.** A browser drops the options it
-doesn't know, so one with WebTransport but without `serverCertificateHashes`
-(Firefox 114 to 124, ESR 115 among them) would dial with Web PKI and no
-error. Before a pinned dial, `dial` checks once per page that the browser
-reads the option, and refuses with `no-hash-pinning` if it doesn't.
-The check opens nothing in a browser that reads the option. In one that
-doesn't, it starts a session to `hash-pinning-probe.invalid` and closes it
-at once, so under a strict `connect-src` that browser also logs a CSP
-violation for that host. If you collect CSP reports, expect it from old
-browsers, and don't allow the host: the refusal is correct either way.
+**Hash-pinning probe:** Browsers silently ignore unrecognized WebIDL dictionary fields, so a browser with `WebTransport` but without `serverCertificateHashes` (such as Firefox 114 to 124, including ESR 115) would silently dial with Web PKI. Before the first pinned dial per page, `dial` probes whether `WebTransport` reads `serverCertificateHashes` and refuses with `no-hash-pinning` if not. On supported browsers, the probe opens no connection. On unsupported browsers, it briefly constructs and closes a session to `hash-pinning-probe.invalid`, which may emit a CSP violation report under strict `connect-src` rules. Expect this report from older browsers and do not allowlist that hostname.
 
-**Browsers.**
+**Minimum browser versions:**
 
-| Path | Chrome, Edge | Firefox | Safari | Why |
+| Verification path | Chrome / Edge | Firefox | Safari | Requirements |
 | --- | --- | --- | --- | --- |
-| JavaScript (`client.mjs` checks the statement) | 137 | 129 | 26.4 | Pinned WebTransport, and Ed25519 in WebCrypto |
-| TinyGo (`pkg/browser` checks it in Go) | 100 | 125 | 26.4 | Pinned WebTransport alone |
+| JavaScript (`client.mjs`) | 137 | 129 | 26.4 | Pinned WebTransport and WebCrypto Ed25519 |
+| TinyGo (`pkg/browser`) | 100 | 125 | 26.4 | Pinned WebTransport only |
 
-**Content Security Policy.** A page with a CSP allows the relay's HTTPS
-origin and the services' WebTransport URLs in `connect-src`, with
-`'unsafe-webtransport-hashes'` for the pin.
+**Content Security Policy:** Pages with a CSP must allow the relay's HTTPS origin, the service WebTransport origins, and `'unsafe-webtransport-hashes'` in `connect-src`.
 
-**The page is trusted.** The check runs in the page, so serve the page from
-an origin you trust.
+**Page origin trust:** Statement verification runs inside page JavaScript or Wasm. Serve the page from an origin you trust.
 
 ## JavaScript and TypeScript
 
-Copy `pkg/browser/web/client.mjs`, and `client.d.mts` for TypeScript, into
-your app. It has no dependencies.
+Copy `pkg/browser/web/client.mjs` (and `client.d.mts` for TypeScript) into your project. It has no external dependencies.
 
 ```ts
 import { dial, VagusError } from "./client.mjs";
@@ -124,8 +91,7 @@ try {
 }
 ```
 
-To read the statement's application data before dialing, and dial with the
-same statement without fetching it twice:
+To inspect the application's signed data before opening WebTransport without fetching the statement twice:
 
 ```ts
 import { dial, statement } from "./client.mjs";
@@ -138,6 +104,9 @@ const session = await dial(url, { statement: st.bytes });
 ### API (`client.d.mts`)
 
 ```ts
+export type RefusalCode =
+  | "no-statement" | "wrong-route" | "no-valid-leaf" | "malformed"
+  | "no-webtransport" | "no-hash-pinning" | "no-ed25519";
 export class VagusError extends Error { code: RefusalCode }
 export type Statement = {
   bytes: Uint8Array; key: Uint8Array; data: Uint8Array;
@@ -158,28 +127,22 @@ export function fetchStatement(relayURL: string, id: string, options?: { signal?
 export function statement(relayURL: string, id: string, options?: { signal?: AbortSignal; now?: Date }): Promise<Statement>;
 export function verifyStatement(bytes: Uint8Array, id: string, now?: Date): Promise<Statement>;
 export function routeID(key: Uint8Array): Promise<string>;
-export function install(options?: DialOptions): void;
+export function install(options?: Omit<DialOptions, "signal" | "statement" | "certificateHashes" | "now">): void;
 ```
 
-- **`dial(url, options)`:** `url` is `https://<route-id>.<domain>/...`. A
-  pinned session never pools (`allowPooling: false`). `signal` bounds the
-  statement fetch, the admission request, the challenge and the handshake;
-  aborting after the session is ready closes it.
-- **`admission`:** for a relay run with `-allow-origins`, `dial` first asks
-  `relayURL` for a single-use ticket and dials
-  `<ticket>.<route-id>.<domain>`. See
-  [Browser route admission](admission.md).
-- **`fetchStatement`** returns the raw bytes or `null`; **`statement`**
-  fetches and checks them; **`verifyStatement`** checks bytes you already
-  have.
+- **`dial(url, options)`:** Connects to `https://<route-id>.<domain>/...`. Pinned sessions disable connection pooling (`allowPooling: false`). `signal` bounds the statement fetch, admission request, challenge callback, and handshake. Aborting after the session connects closes it.
+- **`admission`:** For relays configured with `-allow-origins`, requests a single-use ticket from `relayURL` and dials `<ticket>.<route-id>.<domain>`. See [Browser admission](admission.md).
+- **`fetchStatement` / `statement` / `verifyStatement`:** `fetchStatement` returns raw statement bytes or `null`. `statement` fetches and verifies them. `verifyStatement` verifies bytes you already hold.
 
 ## TinyGo and Go Wasm
+
+Add the module:
 
 ```sh
 go get neuroplast.io/vagus/pkg/browser@latest
 ```
 
-Load `client.mjs` and call `install()` before starting the module:
+Load `client.mjs` and call `install()` before running the Wasm module:
 
 ```html
 <script src="./wasm_exec.js"></script>
@@ -192,8 +155,7 @@ Load `client.mjs` and call `install()` before starting the module:
 </script>
 ```
 
-Options passed to `install` (`relayURL`, `admission`, `getChallenge`,
-`trustRelayOperator`) apply to every dial, under what the Go code passes.
+Options passed to `install` (`relayURL`, `admission`, `getChallenge`, `trustRelayOperator`) act as defaults for every `browser.Dial` call and are overridden by options passed in Go.
 
 ```go
 session, err := browser.Dial(ctx, "https://"+routeID+".relay.example.com/echo", browser.Options{
@@ -217,7 +179,7 @@ type Options struct {
 	TrustRelayOperator bool       // browser PKI when there is no pin
 	Now                time.Time  // zero means now
 }
-var ErrNoStatement error
+var ErrNoStatement, ErrNoWebTransport, ErrNoHashPinning error
 
 func Dial(ctx context.Context, url string, opts Options) (*Session, error)
 func FetchStatement(ctx context.Context, relayURL, routeID string) ([]byte, error)
@@ -232,42 +194,25 @@ func (s *Stream) CloseWrite() error
 func (s *Stream) Close() error
 ```
 
-- **`Dial`** pins as [above](#pinning), checking a statement in Go. `ctx`
-  bounds the fetch and the handshake; if `ctx` ends as the session becomes
-  ready, `Dial` closes it before returning.
-- **`FetchStatement`** returns the raw statement, or `ErrNoStatement`. Call
-  `pin.Verify` to read its data, then pass the same bytes as
-  `Options.Statement`.
-- **`Stream`:** `Read` keeps the rest of a browser chunk larger than `b` and
-  returns `io.EOF` when the peer closes its side. `Write` waits for the
-  browser's backpressure. `CloseWrite` sends FIN and leaves the read side
-  open. `Close` is safe to repeat and discards unread input.
-- **Never block in a `js.FuncOf` callback** on these calls: each waits for a
-  JavaScript promise, which settles only after the callback returns. Start a
-  goroutine instead, as [the example](../pkg/browser/example/main.go) does.
+- **`Dial`:** Pins according to the [Pinning](#pinning) rules and verifies statements in Go. `ctx` bounds the statement fetch and handshake. If `ctx` cancels as the session becomes ready, `Dial` closes the session before returning.
+- **`FetchStatement`:** Returns raw statement bytes or `ErrNoStatement`. Verify the bytes with `pin.Verify` to inspect `Data`, then pass the raw bytes to `Options.Statement`.
+- **`Stream`:** `Read` buffers excess bytes when a browser chunk exceeds `len(b)` and returns `io.EOF` when the peer closes its write side. `Write` awaits browser backpressure. `CloseWrite` sends FIN while leaving reads open. `Close` is idempotent and discards unread input.
+- **Event loop rule:** Never call `pkg/browser` methods synchronously inside a `js.FuncOf` callback. Each call awaits a JavaScript promise that cannot settle until the callback returns. Launch a goroutine instead, as in [the browser example](../pkg/browser/example/main.go).
 
-Build with TinyGo for size, with its own `wasm_exec.js`:
+Build with TinyGo using TinyGo's matching `wasm_exec.js`:
 
 ```sh
 cp "$(tinygo env TINYGOROOT)/targets/wasm_exec.js" dist/
 GOTOOLCHAIN=local tinygo build -target=wasm -no-debug -o dist/app.wasm ./cmd/web
 ```
 
-Standard Go (`GOOS=js GOARCH=wasm`) works too, with
-`$(go env GOROOT)/lib/wasm/wasm_exec.js`. Never mix one's `wasm_exec.js`
-with the other's module. The statement check adds about 290 KB to a TinyGo
-module (110 KB gzipped), spread over msgp, `crypto/ed25519`, and the FIPS
-140 module the standard library's SHA-2 brings with it. A page that wants to
-spare it can check statements in JavaScript and pass `CertificateHashes`.
+Standard Go (`GOOS=js GOARCH=wasm`) works with `$(go env GOROOT)/lib/wasm/wasm_exec.js`. Do not mix `wasm_exec.js` between Go and TinyGo toolchains. In-Wasm statement verification adds about 290 KB uncompressed (110 KB gzipped) to a TinyGo binary across `msgp`, `crypto/ed25519`, and the standard library's SHA-2 FIPS 140 module. To avoid that size cost, verify statements in `client.mjs` and pass `CertificateHashes` into Wasm.
 
-## Try it on one machine
+## Local test
 
-The [chat example](../examples/chat) is the shortest path: a WebTransport
-service, the connector and a page in one process, with pinning. Its README
-runs it with a local relay and Chromium.
+The [chat example](../examples/chat) bundles a WebTransport service, an embedded connector, and a browser page with pinning in one binary.
 
-To try `pkg/browser`'s echo page against your own WebTransport echo service
-on `127.0.0.1:4443` instead:
+To test `pkg/browser`'s echo page against your own WebTransport echo service on `127.0.0.1:4443`:
 
 ```sh
 state="$(mktemp -d)/local"
@@ -282,9 +227,7 @@ mise exec -- make browser-example
 python3 -m http.server 8000 --bind 127.0.0.1 --directory build/browser
 ```
 
-Your service presents `$state/leaves/cert.pem` and `key.pem`. The relay's
-local certificate comes from a CA the browser doesn't know, so tell Chromium
-to accept its key, and map the relay's domain to loopback:
+Configure your service to present `$state/leaves/cert.pem` and `$state/leaves/key.pem`. Because the local relay certificate is self-signed, pass its SPKI hash and a host resolver rule to Chromium:
 
 ```sh
 spki=$(openssl x509 -in "$state/control.pem" -pubkey -noout |
@@ -294,26 +237,15 @@ chromium --user-data-dir="$(mktemp -d)" \
   --host-resolver-rules="MAP *.relay.test 127.0.0.1" http://localhost:8000
 ```
 
-Enter `https://<id>.relay.test:19452/echo` and the relay URL
-`https://localhost:19453`, then **Test echo**. It opens one session, echoes
-two streams, and says `Echo verified on both streams.`
+Enter `https://<id>.relay.test:19452/echo` and relay URL `https://localhost:19453`, then click **Test echo**. The page opens one WebTransport session, echoes two streams, and displays `Echo verified on both streams.`
 
 ## Troubleshooting
 
-- **`call install() from web/client.mjs before starting Wasm`:** `install()`
-  must run before `go.run(instance)`.
-- **The page hangs on a click:** a `pkg/browser` call ran inside a
-  `js.FuncOf` callback instead of a goroutine.
-- **`no-statement`:** the connector hasn't published (is it running with
-  `-leaf-dir`, and did it log `admitted`?), or `relayURL` names another relay.
-- **`wrong-route`:** the URL's first label isn't the route of the key that
-  signed the statement.
-- **`no-valid-leaf`:** the service's clock, or the browser's, is off, or the
-  connector hasn't run for two weeks.
-- **The handshake fails after a good statement:** the service presents a
-  leaf the statement doesn't list. Check it serves `cert.pem` from the
-  connector's leaf directory and reloads it when it changes.
-- **The handshake is refused by the service:** check its WebTransport path
-  and that it allows the page's `Origin`.
-- **`WebAssembly.instantiateStreaming` fails:** serve `.wasm` as
-  `application/wasm`.
+- **`call install() from web/client.mjs before starting Wasm`:** Call `install()` before `go.run(instance)`.
+- **Page hangs on click:** A `pkg/browser` call ran inside a `js.FuncOf` callback rather than a goroutine.
+- **`no-statement`:** The connector has not published a statement (verify `-leaf-dir` is set and `admitted` was logged) or `relayURL` points to a different relay.
+- **`wrong-route`:** The URL's first hostname label does not match the identity key that signed the statement.
+- **`no-valid-leaf`:** The service or browser clock is skewed, or the connector has not rotated leaves within the past two weeks.
+- **Handshake fails after statement verification succeeds:** The service is presenting a leaf not listed in the statement. Confirm it serves `cert.pem` from `-leaf-dir` and reloads on file changes.
+- **Handshake rejected by the service:** Verify the WebTransport URL path and that the service accepts the page's `Origin` header.
+- **`WebAssembly.instantiateStreaming` fails:** Serve `.wasm` files with `Content-Type: application/wasm`.

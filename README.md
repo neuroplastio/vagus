@@ -1,30 +1,29 @@
 # vagus
 
-vagus puts a QUIC service behind a public relay without giving the relay
-your traffic. The service can sit behind NAT and accept no inbound
-connections. Clients reach it at a public name, its TLS ends at the service,
-and the name itself is the pin for the service's certificate, so not even the
-relay's operator can answer in its place.
+WebTransport QUIC relay for browsers and tailnet handoff for native peers.
 
-- **The relay** routes by the server name in each client's first QUIC packet
-  and forwards datagrams it cannot decrypt.
-- **The connector** runs beside your service, or inside it as a Go package. It
-  dials the relay, proves which name it owns, and hands the client's datagrams
-  to your service.
-- **The browser client** opens WebTransport sessions to such a service, from
-  JavaScript, TypeScript or TinyGo.
+vagus connects clients to a private service behind NAT in two modes:
 
-HTTP/3, WebTransport and any other QUIC v1 or v2 protocol work through it.
+- **In a browser:** A web app reaches the service over WebTransport through the vagus relay. The relay routes by the server name in the client's first QUIC packet and forwards encrypted datagrams without reading them. Application TLS terminates at the service, and the hostname pins the service's certificate so the relay operator cannot impersonate it.
+- **Outside a browser:** Two native programs communicate over a peer-to-peer tailnet (WireGuard, direct UDP where reachable or through Tailscale's DERP relays). The tailnet is the programs' own (plx uses tailcat); vagus ships no WireGuard and only negotiates the start: [native handoff](docs/native-handoff.md) passes one peer's tailnet route to the other in a 5-minute encrypted invitation without exposing the route to the relay. Native QUIC clients can also use the relay directly, as the local walkthrough below does.
 
-vagus is named after the vagus nerve, which carries signals a long way
-without the brain reading them.
+A browser reaching a tailnet must tunnel through DERP's WebSocket relay, stacking protocol layers: application TLS inside WireGuard inside WebSocket inside TLS inside TCP. Through vagus, a browser opens one QUIC connection whose only TLS terminates at the service. Native peers bypass the relay data plane and talk over their tailnet after handoff completes.
+
+Components:
+
+- **Relay (`vagus relay`, `pkg/relay`):** Routes QUIC v1 and v2 datagrams by server name without decrypting them, serves certificate-pinning statements, and optionally serves browser admission and native handoff over HTTPS.
+- **Connector (`vagus connect`, `pkg/endpoint`):** Runs beside your service or embeds inside a Go process. It dials the relay over an outbound control link, proves ownership of its route ID, and forwards client datagrams to a fixed local UDP backend address.
+- **Browser client (`pkg/browser`, `pkg/browser/web`):** Opens WebTransport sessions from JavaScript, TypeScript, or TinyGo Wasm and pins the service's certificate against the route ID.
+- **Native handoff (`vagus handoff`, `pkg/handoff`):** Seals a peer's tailnet route or connection credential into a 5-minute invitation URL over HTTPS.
+
+HTTP/3, WebTransport, and any other QUIC v1 or v2 protocol work over the relay.
 
 ```mermaid
 flowchart LR
     client["QUIC client"]
-    relay["vagus relay<br/>reads the server name<br/>in the first packet"]
-    connector["vagus connect<br/>beside your service"]
-    backend["your QUIC service<br/>holds its TLS key"]
+    relay["vagus relay<br/>reads server name<br/>in Initial packet"]
+    connector["vagus connect<br/>beside service"]
+    backend["QUIC service<br/>holds leaf TLS key"]
 
     client -- "UDP" --> relay
     connector -- "outbound QUIC (vagus/1)" --> relay
@@ -32,56 +31,35 @@ flowchart LR
     connector -- "local UDP" --> backend
 ```
 
-## Why the relay can't read your traffic
+## Trust boundaries and pinning
 
-A QUIC client's first packet is protected only with keys anyone can derive
-from the packet itself. That is how the relay reads the server name in it and
-picks a connector. Everything after that is encrypted with keys only the
-client and your service hold. The relay forwards those datagrams as they came.
+A QUIC client's Initial packet uses header protection and encryption keys derived from the public connection ID and a version-specific salt. The relay decrypts that Initial packet to read the TLS Server Name Indication (SNI) and select a connector. Every packet after the Initial uses application keys held only by the client and the service. The relay forwards those datagrams without decrypting them.
 
-That alone keeps the relay from reading the traffic. To keep it from
-*answering* in your service's place, the client must know which certificate
-is your service's, and vagus makes the name say so:
+Encryption prevents eavesdropping, while certificate pinning prevents impersonation:
 
-- **The name is a key.** A service's name is
-  `<route-id>.relay.example.com`, and the route ID is the hash of the
-  service's Ed25519 identity key. The connector proves to the relay that it
-  holds that key, so nobody else can claim the name.
-- **The key signs the certificates.** The connector keeps your service's TLS
-  certificates, short-lived and signed by the identity key, and publishes a
-  statement listing them. Browsers check the statement against the route ID
-  and pin the certificates it lists; Go clients check the signature in the
-  certificate itself. The relay has no way to forge either.
-- **Two TLS connections that share no key.** Client to service ends at your
-  service. Connector to relay ends at the relay and carries the forwarded
-  datagrams.
+- **The route ID is a key hash.** Each service hostname has the form `<route-id>.<domain>`, where `<route-id>` is the lowercase unpadded base32 encoding of `SHA-256` over the service's Ed25519 identity key. The connector proves possession of that identity key to claim the route ID on the relay.
+- **The identity key signs the service's certificates.** The connector maintains short-lived ECDSA P-256 leaf certificates signed by the identity key and publishes a signed statement listing their hashes. Browsers verify the statement against the route ID and pin the listed hashes in WebTransport. Go clients verify the identity key's signature inside the leaf certificate extension during the TLS handshake. The relay cannot forge either proof.
+- **Application TLS and control TLS are separate.** Application TLS runs between the client and the service. Control TLS runs between the connector and the relay on ALPN `vagus/1` and carries forwarded datagrams. The two connections share no keys.
 
-What the relay does see: server names, IP addresses and ports, packet sizes
-and timing. It can drop or delay traffic. A client that opts out of pinning
-trusts the relay's operator instead. If a service's identity key is stolen,
-the remedy is a new key, which is a new name. The
-[threat model](docs/security.md) covers all of this, including what happens
-when a relay's host is lost or its credentials leak.
+The relay sees server names, client and connector IP addresses and ports, packet sizes, counts, direction, and timing. It can drop or delay traffic. Clients that opt out of pinning trust the relay operator. If an identity key leaks, generate a new key, which produces a new route ID. See [Security and threat model](docs/security.md) for the full analysis, including host loss and relay credential leaks.
 
-## Try it in five minutes
+## Try it locally
 
-You need Go 1.27. From a checkout, build the CLI and a small echo service:
+Requires Go 1.27. From a repository checkout, build the CLI and the echo example:
 
 ```sh
 go build -o vagus ./cmd/vagus
 go build -o quic-echo ./examples/quic-echo
 ```
 
-Make local credentials. `bootstrap` prints the name your service gets:
+Generate local credentials. `vagus bootstrap` prints the route ID:
 
 ```sh
 state="$(mktemp -d)/vagus"
 id=$(./vagus bootstrap -dir "$state")
 ```
 
-Start a relay, a connector, and the echo service behind it, each on
-loopback. The connector keeps the service's TLS leaf in `$state/leaves`,
-signed by the route's key:
+Start the relay, the connector, and the echo service on loopback. The connector writes the service's pinned leaf certificate and key to `$state/leaves`:
 
 ```sh
 ./vagus relay -public 127.0.0.1:19452 -control 127.0.0.1:19451 \
@@ -97,19 +75,13 @@ Send a message through the relay:
 ./quic-echo dial -via 127.0.0.1:19452 -name "$id.relay.test" hello
 ```
 
-It prints `hello`. The client knew only the name, and accepted the echo
-service's certificate because the route's key signed it: the relay never had
-that key, so it couldn't have answered in the service's place. Stop
-everything with `kill %1 %2 %3`.
+The command prints `hello`. The client verified that the echo service's leaf certificate was signed by the key matching `$id`. Stop all three processes with `kill %1 %2 %3`.
 
-Next, the [local setup guide](docs/local-setup.md) attaches your own service,
-and the [self-hosting guide](docs/self-hosting.md) runs a relay on a server.
+Next, see [Local setup](docs/local-setup.md) to attach your own service, or [Self-hosting](docs/self-hosting.md) to deploy a relay on a public server.
 
-## From a browser
+## Browser client
 
-The [browser client](docs/browser.md) is an ES module with TypeScript types,
-or a TinyGo package. It fetches the route's statement from the relay, checks
-it against the name, and pins the service's certificate:
+The [browser client](docs/browser.md) ships as a zero-dependency ES module with TypeScript types and as a TinyGo Wasm package. It fetches the route's statement from the relay's HTTPS listener, verifies the signature against the route ID, and pins the service's certificate hashes in WebTransport:
 
 ```js
 import { dial } from "./client.mjs";
@@ -119,15 +91,11 @@ const session = await dial("https://<route-id>.relay.example.com/chat", {
 });
 ```
 
-It refuses by name (`no-statement`, `wrong-route`, `no-valid-leaf`, …) rather
-than dial unpinned. The [chat example](examples/chat) is a whole service and
-page in one program.
+If pinning cannot succeed, `dial` rejects with a named `VagusError` code (`no-statement`, `wrong-route`, `no-valid-leaf`, and others) rather than falling back to unpinned Web PKI. See the [chat example](examples/chat) for a complete service and browser page in one binary.
 
-## Run your own relay
+## Self-hosting
 
-A relay is one binary on a small VM: no database, and nothing on disk but its
-certificate. The [self-hosting guide](docs/self-hosting.md) goes from DNS to
-systemd, with a walkthrough for AWS Lightsail and an unattended rebuild:
+A relay runs as one binary on a small VM, with no database and nothing on disk except its TLS certificate and key. The [self-hosting guide](docs/self-hosting.md) covers DNS, certificates, firewall rules, systemd units, AWS Lightsail, and unattended rebuilds:
 
 ```sh
 vagus relay -public 0.0.0.0:443 -control 0.0.0.0:19451 -https 0.0.0.0:443 \
@@ -136,70 +104,55 @@ vagus connect -relay control.relay.example.com:19451 \
   -identity endpoint.pem -backend 127.0.0.1:4443 -leaf-dir /var/lib/vagus
 ```
 
-Give each relay a name of its own, never a wildcard certificate, and run a
-second site for failover. Builds are signed on `pkg.neuroplast.io`, and the
-image `ghcr.io/neuroplastio/vagus` carries build provenance.
+Give each relay its own domain and host-specific certificate, never a wildcard certificate. Run a second relay under a separate domain for failover. Signed release binaries are published on `pkg.neuroplast.io`, and the container image `ghcr.io/neuroplastio/vagus` includes build provenance attestations.
 
 ## Performance
 
-Once a client's route is known, forwarding a packet costs the relay about
-220 ns on one core, with no allocation and no cryptography. A new connection
-costs it a few microseconds once, to decrypt the first packet and read its
-name. [Performance](docs/performance.md) has the benchmarks and how to run
-them.
+For an established client route, the relay forwards a packet in about 220 ns on one core with zero allocations and no cryptography. A new connection takes a few microseconds once to decrypt the QUIC Initial packet and parse its SNI. See [Performance](docs/performance.md) for benchmark tables and instructions.
 
 ## Packages
 
-| Path | What it is |
+| Path | Description |
 | --- | --- |
-| [`cmd/vagus`](docs/operations.md#cli-reference) | The CLI: `relay`, `connect`, `keygen`, `bootstrap` and `handoff` |
-| [`pkg/endpoint`](docs/go-integration.md) | The connector as a Go package: embed it in your service (module `neuroplast.io/vagus/pkg/endpoint`) |
-| [`pkg/relay`](docs/go-integration.md#pkgrelay) | The relay as a Go package (module `neuroplast.io/vagus`) |
-| [`pkg/browser`](docs/browser.md) | The browser client for TinyGo Wasm (module `neuroplast.io/vagus/pkg/browser`) |
-| [`pkg/browser/web`](docs/browser.md#javascript-and-typescript) | The browser client as an ES module with TypeScript types |
-| [`pkg/pin`](docs/go-integration.md#pinning-your-services-certificate) | The statement that pins a service's certificates to its route ID, and `pintls`: the certificates, their rotation and a Go client's check (module `neuroplast.io/vagus/pkg/pin`) |
-| [`pkg/handoff`](docs/native-handoff.md) | Pass a route between two programs through a short-lived invitation, standard library only (module `neuroplast.io/vagus/pkg/handoff`) |
+| [`cmd/vagus`](docs/operations.md#cli-reference) | CLI with `relay`, `connect`, `keygen`, `bootstrap`, and `handoff` subcommands |
+| [`pkg/endpoint`](docs/go-integration.md) | Embedded connector package (module `neuroplast.io/vagus/pkg/endpoint`) |
+| [`pkg/relay`](docs/go-integration.md#pkgrelay) | Embedded relay package (module `neuroplast.io/vagus`) |
+| [`pkg/browser`](docs/browser.md) | Browser client for TinyGo and Go Wasm (module `neuroplast.io/vagus/pkg/browser`) |
+| [`pkg/browser/web`](docs/browser.md#javascript-and-typescript) | Browser client ES module (`client.mjs`) and TypeScript declarations (`client.d.mts`) |
+| [`pkg/pin`](docs/go-integration.md#pinning-the-service-certificate) | Statement verification (`pkg/pin`) and leaf certificate rotation and Go client verification (`pkg/pin/pintls`, module `neuroplast.io/vagus/pkg/pin`) |
+| [`pkg/handoff`](docs/native-handoff.md) | Short-lived encrypted route invitations using only the Go standard library (module `neuroplast.io/vagus/pkg/handoff`) |
 
 ## Documentation
 
-- [Local setup](docs/local-setup.md): credentials, attaching your own service on one machine, and troubleshooting.
-- [Self-hosting](docs/self-hosting.md): your own relay on a public server, from DNS to systemd.
-- [Operations](docs/operations.md): the CLI reference, Docker Compose, framing modes, supervision and limits.
-- [Browser admission](docs/admission.md): let only your own web pages open routes.
-- [Browser client](docs/browser.md): JavaScript, TypeScript and TinyGo, and pinning.
-- [Go integration](docs/go-integration.md): embed the relay or the connector.
-- [Native handoff](docs/native-handoff.md): give another program an address or connection string through a link that expires in five minutes, without the service seeing it.
-- [Protocol](docs/protocol.md): admission, routing and framing on the wire.
-- [Security and threat model](docs/security.md): what each party can see and do.
-- [Performance](docs/performance.md): what a packet costs the relay and the connector.
+- [Local setup](docs/local-setup.md): build verification, local credentials, attaching a service on loopback, and troubleshooting.
+- [Self-hosting](docs/self-hosting.md): deploying a relay on a public server from DNS to systemd.
+- [Operations](docs/operations.md): CLI reference, Docker Compose, framing modes, supervision, and resource limits.
+- [Browser admission](docs/admission.md): restricting relay routes to allowed web origins with single-use tickets.
+- [Browser client](docs/browser.md): JavaScript, TypeScript, and TinyGo APIs and certificate pinning.
+- [Go integration](docs/go-integration.md): embedding the connector, pinning leaf certificates, and embedding the relay.
+- [Native handoff](docs/native-handoff.md): passing routes between native programs via encrypted invitations.
+- [Protocol](docs/protocol.md): control messages, admission, statements, SNI routing, and framing formats.
+- [Security and threat model](docs/security.md): trust boundaries, keys, threats, and mitigations.
+- [Performance](docs/performance.md): relay and connector per-packet costs and benchmark methodology.
 
 ## Status
 
-vagus is young, and its versions are below 1.0. Until 1.0, a minor version
-may change the wire, and a relay and its connectors then move to the same
-version together.
+vagus is pre-1.0. Before 1.0, minor versions may make breaking wire changes. Upgrade the relay and its connectors to the same version together.
 
 ## Developing
 
-`mise.toml` pins Go, TinyGo, Node, golangci-lint and msgp. With
-[mise](https://mise.jdx.dev):
+`mise.toml` pins Go, TinyGo, Node, `golangci-lint`, and `msgp`. With [mise](https://mise.jdx.dev):
 
 ```sh
 mise install
 mise exec -- make check
 ```
 
-`make check` runs the race tests, `pkg/pin`'s tests under TinyGo, the
-browser client's tests, lint for every Go module and a TinyGo build of the
-browser example.
+`make check` runs race-enabled Go tests, `pkg/pin` tests under TinyGo, browser client Node tests, `golangci-lint` across all Go modules, and a TinyGo build of the browser example.
 
 ## Security
 
-To report a vulnerability, follow
-[neuroplastio's security policy](https://github.com/neuroplastio/.github/blob/main/SECURITY.md):
-email [security@neuroplast.io](mailto:security@neuroplast.io), never a
-public issue. The [threat model](docs/security.md) says what vagus does and
-doesn't protect.
+Report vulnerabilities according to [neuroplastio's security policy](https://github.com/neuroplastio/.github/blob/main/SECURITY.md): email [security@neuroplast.io](mailto:security@neuroplast.io) instead of opening a public issue. See [Security and threat model](docs/security.md) for what vagus does and does not protect.
 
 ## License
 

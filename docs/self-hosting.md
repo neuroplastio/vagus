@@ -2,45 +2,35 @@
 group: Start
 order: 20
 nav: Self-hosting
-description: your own relay on a public server, from DNS to systemd, with AWS Lightsail and what to do when a relay is lost or leaks
+description: Deploy a vagus relay on a public Linux server from DNS to systemd, including AWS Lightsail and incident recovery
 ---
 
-# Self-hosting a relay
+# Self-hosting
 
-This guide runs a vagus relay on a server of your own and puts a service
-behind it. It uses `relay.example.com` as the relay's domain: replace it with
-yours everywhere.
+This guide deploys a vagus relay on a Linux server and attaches a service behind it. Replace `relay.example.com` with your own domain throughout.
 
-You need:
+Requirements:
 
-- **A server** with a public IP address, Linux with systemd 250 or newer, and
-  UDP open to it. Any small VPS does: the relay forwards packets and keeps
-  little state. [On AWS Lightsail](#on-aws-lightsail) walks through one.
-- **A domain** where you can add DNS records.
-- **Go 1.27** to build vagus, on the server or anywhere you can copy a binary
-  from.
+- **Server:** A Linux host with a public IP address, systemd 250 or newer, and open UDP ports. Any small VPS has enough CPU and memory because the relay forwards packets with bounded in-memory state. See [AWS Lightsail](#aws-lightsail) for a complete VM walkthrough.
+- **Domain:** A DNS zone where you can add `A`, `AAAA`, and `CAA` records.
+- **Go 1.27:** Required only if building from source instead of installing a signed binary.
 
-The relay needs no database and keeps nothing on disk but its certificate.
+The relay uses no database and stores nothing on disk except its TLS certificate and private key.
 
 ## 1. DNS
 
-Add two records, both pointing to the server's address (an `A` record, and an
-`AAAA` record if it has IPv6):
+Create two DNS records pointing to the relay server's IPv4 address (`A`) and, if available, IPv6 address (`AAAA`):
 
 | Name | Purpose |
 | --- | --- |
-| `control.relay.example.com` | Connectors dial it, and its certificate authenticates the relay |
+| `control.relay.example.com` | Connectors dial this hostname, and its certificate authenticates the relay |
 | `*.relay.example.com` | Clients reach each service at `<route-id>.relay.example.com` |
 
-The route ID is 52 characters derived from a connector's key, so every
-service has its own name under the wildcard.
+Each route ID is 52 lowercase base32 characters derived from a connector's Ed25519 identity key, giving every service a distinct name under the wildcard.
 
 ## 2. Install vagus
 
-Each release is a signed build on `pkg.neuroplast.io` for Linux and macOS,
-amd64 and arm64. Its installer checks the signature with nothing but `curl`
-and `ssh-keygen`, against a key you give it from your own copy, never from the
-server:
+Each release publishes signed binaries on `pkg.neuroplast.io` for Linux and macOS (`amd64` and `arm64`). The installer verifies signatures using `curl` and `ssh-keygen` against the public release key you supply:
 
 ```sh
 curl -fsSO https://pkg.neuroplast.io/engram/install.sh
@@ -50,8 +40,9 @@ ENGRAM_SIGNERS='release@neuroplast.io namespaces="engram" ssh-ed25519 AAAAC3NzaC
 sudo install -m 0755 ./bin/vagus /usr/local/bin/vagus
 ```
 
-The key above is the release key; the repository's release workflow pins the
-same one. Or build from a checkout with Go 1.27:
+The key above matches the release key pinned in `.github/workflows/release.yml`.
+
+Alternatively, build from source with Go 1.27:
 
 ```sh
 git clone https://github.com/neuroplastio/vagus && cd vagus
@@ -59,22 +50,17 @@ go build -o vagus ./cmd/vagus
 sudo install -m 0755 vagus /usr/local/bin/vagus
 ```
 
-The container image is `ghcr.io/neuroplastio/vagus`, with build provenance;
-see [Docker Compose](operations.md#docker-compose).
+For container deployments using `ghcr.io/neuroplastio/vagus` with build provenance attestations, see [Docker Compose](operations.md#docker-compose).
 
-## 3. The relay's certificate
+## 3. Obtain the relay certificate
 
-Connectors check the relay's certificate against their system roots, so a
-public certificate for `control.relay.example.com` means they need no extra
-configuration. With [certbot](https://certbot.eff.org), and TCP port 80 open
-while it runs:
+Connectors verify the relay certificate against their system root store by default. A publicly trusted certificate for `control.relay.example.com` avoids distributing a custom CA. Using [certbot](https://certbot.eff.org) with TCP port 80 open:
 
 ```sh
 sudo certbot certonly --standalone -d control.relay.example.com
 ```
 
-The relay reads its certificate only when it starts. Restart it after each
-renewal with a deploy hook:
+The relay reads its certificate only at startup. Configure a certbot deploy hook to restart the relay after each renewal:
 
 ```sh
 sudo tee /etc/letsencrypt/renewal-hooks/deploy/vagus-relay <<'EOF'
@@ -84,39 +70,30 @@ EOF
 sudo chmod 0755 /etc/letsencrypt/renewal-hooks/deploy/vagus-relay
 ```
 
-A restart drops every connector's link. Connectors under a supervisor (step
-6) reconnect within seconds, and clients' QUIC connections through the relay
-end and must be opened again.
+Restarting the relay drops all active control links and client QUIC connections. Supervised connectors (step 6) reconnect within seconds, and clients reopen their sessions.
 
-If you'd rather not use a public certificate, issue one from your own CA and
-pass that CA to each connector with `-ca`.
+To use a private CA instead of a public certificate, issue a certificate for `control.relay.example.com` and pass the CA PEM file to each connector with `-ca`.
 
-**Never use a wildcard certificate for the relay.** Its certificate should
-name the relay's own hostnames and nothing else: a wildcard for
-`*.relay.example.com` would let whoever steals the relay's key answer for
-every service under it, to clients that don't pin. To stop anyone else
-getting a certificate for the relay's name, add a CAA record that allows only
-your CA, bound to the relay's ACME account (`certbot show_account` prints its
-URL):
+**Never issue a wildcard certificate for the relay.** The relay certificate must cover only the relay's own hostnames. A wildcard certificate for `*.relay.example.com` would allow anyone who steals the relay key to impersonate any service to clients that opt out of pinning.
+
+To restrict certificate issuance for the relay hostname to your ACME account, add a CAA record on `control.relay.example.com` (`certbot show_account` prints the account URL):
 
 ```text
 control.relay.example.com. CAA 0 issue "letsencrypt.org; accounturi=https://acme-v02.api.letsencrypt.org/acme/acct/123456789"
 ```
 
-Put it on `control.relay.example.com` itself, not on `relay.example.com`,
-where it would also bind the services' names under it. When you replace the
-account, update the record.
+Place this CAA record on `control.relay.example.com`, not on `relay.example.com`, so it does not restrict service hostnames under the domain. Update the record whenever you replace the ACME account.
 
-## 4. Firewall
+## 4. Configure the firewall
 
-Open these to the server:
+Allow inbound traffic to these ports on the relay host:
 
-| Port | Protocol | Who | Purpose |
+| Port | Protocol | Source | Purpose |
 | --- | --- | --- | --- |
-| 443 | UDP | everyone | Clients' QUIC (`-public`) |
-| 19451 | UDP | your connectors | Connectors' links (`-control`) |
-| 80 | TCP | everyone, during renewal | certbot's HTTP challenge |
-| 443 | TCP | everyone | HTTPS (`-https`): each route's statement for browsers, and [browser admission](admission.md) or [native handoff](native-handoff.md) when enabled |
+| 443 | UDP | Any | Public client QUIC (`-public`) |
+| 19451 | UDP | Connectors | Connector control links (`-control`) |
+| 80 | TCP | Any (during renewal) | certbot HTTP-01 challenge |
+| 443 | TCP | Any | HTTPS (`-https`): route statements for browsers, plus [browser admission](admission.md) and [native handoff](native-handoff.md) when enabled |
 
 With `ufw`:
 
@@ -127,10 +104,7 @@ sudo ufw allow 80/tcp
 sudo ufw allow 443/tcp
 ```
 
-**The relay admits any connector that can reach its control port.** A
-connector can only claim the name its own key derives, so it can't take over
-your services, but it can use your relay's bandwidth. For a relay only your
-services use, allow 19451 from their addresses alone:
+The relay admits any connector that reaches `-control`. Because a connector can claim only the route ID derived from its own key, an unauthorized connector cannot hijack your service, but it can consume relay slots and bandwidth. For a private relay, restrict UDP port 19451 to your connectors' IP addresses:
 
 ```sh
 sudo ufw allow from 203.0.113.7 to any port 19451 proto udp
@@ -138,7 +112,7 @@ sudo ufw allow from 203.0.113.7 to any port 19451 proto udp
 
 ## 5. Run the relay
 
-Write the unit to `/etc/systemd/system/vagus-relay.service`:
+Create `/etc/systemd/system/vagus-relay.service`:
 
 ```ini
 [Unit]
@@ -172,11 +146,9 @@ RestartSec=2s
 WantedBy=multi-user.target
 ```
 
-`LoadCredential` hands the relay a copy of the root-only certificate files,
-at `%d`, so it runs as an unprivileged user that systemd makes for it. Port 443 needs
-`CAP_NET_BIND_SERVICE` and nothing more. `-https` serves each route's
-statement at `https://control.relay.example.com/v1/statements/<route-id>`,
-which browsers check the service's certificate against. Start it:
+`LoadCredential` copies the root-owned certificate files into `%d` for the unprivileged dynamic user. `CAP_NET_BIND_SERVICE` is the only capability required to bind port 443. `-https` serves each route's statement at `https://control.relay.example.com/v1/statements/<route-id>`.
+
+Enable and start the unit:
 
 ```sh
 sudo systemctl daemon-reload
@@ -184,10 +156,9 @@ sudo systemctl enable --now vagus-relay.service
 journalctl -u vagus-relay -f
 ```
 
-## 6. Put a service behind it
+## 6. Attach a service
 
-On the machine that runs your service, which needs no inbound ports at all,
-make the connector's identity once:
+On the service host (which needs no open inbound ports), generate the connector's Ed25519 identity key once:
 
 ```sh
 sudo install -d -m 0700 /etc/vagus
@@ -195,22 +166,16 @@ id=$(sudo vagus keygen -out /etc/vagus/endpoint.pem)
 echo "$id.relay.example.com"
 ```
 
-The key is the name and the pin: back it up, and keep it secret. Whoever
-holds it can claim the name whenever your connector is offline, and sign
-certificates every client accepts. If it leaks, the only remedy is a new key,
-which is a new name.
+Back up `/etc/vagus/endpoint.pem` and keep it secret. This key defines the route ID and signs the service's leaf certificates and statements. Anyone holding it can take over the route and sign certificates that clients accept. If it leaks, generate a new key, which creates a new route ID.
 
-The connector keeps your service's TLS leaves, signed by that key, in a
-directory its group can read. Make a system user for it, and add your
-service's user to its group:
+Create a system user for the connector and add your service's user to its group so the service can read the generated leaf files:
 
 ```sh
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin vagus
 sudo usermod -aG vagus your-service-user
 ```
 
-Then run the connector beside a QUIC service listening on `127.0.0.1:4443`, as
-`/etc/systemd/system/vagus-connect.service`:
+Create `/etc/systemd/system/vagus-connect.service` to forward traffic to a local QUIC service on `127.0.0.1:4443`:
 
 ```ini
 [Unit]
@@ -244,215 +209,140 @@ RestartPreventExitStatus=3
 WantedBy=multi-user.target
 ```
 
+Enable and start the connector:
+
 ```sh
 sudo systemctl daemon-reload
 sudo systemctl enable --now vagus-connect.service
 journalctl -u vagus-connect
 ```
 
-It logs `admitted <route-id>` once the relay holds its name, and publishes
-the statement for its leaves. `/var/lib/vagus` then holds `cert.pem` and
-`key.pem`, the leaf your service presents, and `keyring.msgp`, every leaf the
-connector keeps. A connector exits when its link drops; systemd restarts it,
-and it claims the same name again at once, taking the route over from its
-own dead link. If another connector with the same identity takes the route
-over, this one exits with status 3 and stays stopped. A Go service can embed the connector and
-the keyring instead: see [Go integration](go-integration.md).
+Once admitted, the connector logs `admitted <route-id>` and publishes its statement to the relay. `/var/lib/vagus` holds `cert.pem` and `key.pem` (the active leaf certificate and private key for the service) and `keyring.msgp` (all leaves retained by the connector).
 
-## 7. The service's certificate
+When its control link drops, `vagus connect` exits and systemd restarts it. On reconnect, it immediately takes the route back from its dead control link. If a different connector with the same identity key takes over the route, this process exits with status `3` and `RestartPreventExitStatus=3` keeps it stopped. To embed the connector and keyring directly in a Go service, see [Go integration](go-integration.md).
 
-Your service presents the leaf in `/var/lib/vagus`: `cert.pem` and `key.pem`.
-The connector makes a new one every week and switches to it a day before the
-old one expires, so the service reads the pair again when `cert.pem` changes,
-such as on each handshake when its modification time has moved (the
-[echo example](../examples/quic-echo/main.go) does this). The relay never
-sees these keys.
+## 7. Configure the service certificate
 
-Clients pin the leaf to the route ID, so they need nothing but the name:
+Configure your service to present `/var/lib/vagus/cert.pem` and `/var/lib/vagus/key.pem`. The connector generates a new leaf every week and switches to it 24 hours before the old leaf expires. Your service should reload the pair when `cert.pem` changes, for example by checking its modification time on each handshake as [the echo example](../examples/quic-echo/main.go) does. The relay never receives these keys.
 
-- **Browsers** dial with the [browser client](browser.md) and
-  `relayURL: "https://control.relay.example.com"`. It fetches the statement,
-  checks it against the route ID, and pins the hashes it lists.
-- **Go clients** use `pintls.ClientConfig(routeID, cfg)` from
-  `neuroplast.io/vagus/pkg/pin/pintls`, which checks the leaf's signature
-  during the handshake.
+Clients verify the leaf against the route ID without extra configuration:
 
-A client can also check a certificate from a CA instead: one from Let's
-Encrypt for `<route-id>.relay.example.com` with a DNS-01 challenge (the relay
-forwards only UDP, so an HTTP challenge can't reach your service), or from
-your own CA. Such a client trusts whoever controls DNS for
-`relay.example.com`, the relay's operator: fine when that is you. See
-[Opting out](security.md#opting-out-trusting-the-relays-operator).
+- **Browsers:** Dial with the [browser client](browser.md) and `relayURL: "https://control.relay.example.com"`. The client fetches the statement, verifies it against the route ID, and pins the listed hashes.
+- **Go clients:** Use `pintls.ClientConfig(routeID, cfg)` from `neuroplast.io/vagus/pkg/pin/pintls` to verify the leaf's extension signature during the TLS handshake.
 
-Don't use a wildcard certificate for `*.relay.example.com` on a service if
-others' services share the relay: it would let your service answer for theirs.
+Alternatively, a client can validate a CA-issued certificate for `<route-id>.relay.example.com` (obtained via DNS-01 because the relay forwards only UDP, or from a private CA). Clients that opt out of pinning trust whoever controls DNS for `relay.example.com`. See [Opting out of pinning](security.md#opting-out-of-pinning).
 
-## 8. Check it
+Do not install a wildcard certificate for `*.relay.example.com` on a service if other services share the relay, because it would allow that service to impersonate the others.
 
-The [echo example](../examples/quic-echo) works across the internet as it does on
-one machine. Build it from a checkout where you need it:
+## 8. Verify the deployment
+
+Build the [echo example](../examples/quic-echo) from a checkout:
 
 ```sh
 go build -o quic-echo ./examples/quic-echo
 ```
 
-On the service's machine, in place of your own service, as a user in the
-`vagus` group:
+On the service host, run `quic-echo serve` as a user in the `vagus` group instead of your own service:
 
 ```sh
 quic-echo serve -listen 127.0.0.1:4443 -leaf-dir /var/lib/vagus
 ```
 
-From any other machine, dial through the relay with nothing but the name:
+From another machine, dial through the relay using the route hostname:
 
 ```sh
-quic-echo dial -via relay.example.com:443 -name "$id.relay.example.com" hello
+quic-echo dial -via "$id.relay.example.com:443" -name "$id.relay.example.com" hello
 ```
 
-It prints `hello`, having checked that the route's key signed the echo
-service's certificate. The relay serves the statement browsers will check:
+The command prints `hello` after verifying that the service's leaf certificate was signed by the key for `$id`.
+
+Verify that the relay serves the route's statement over HTTPS:
 
 ```sh
 curl -fsS "https://control.relay.example.com/v1/statements/$id" | wc -c
 ```
 
-If it times out, check in this order: the connector logged
-`admitted`, UDP 443 reaches the relay, `$id.relay.example.com` resolves to it,
-and the client sends that name (without Encrypted ClientHello). The
-[local setup guide](local-setup.md#troubleshooting) has more.
+If the dial times out, check these items in order: the connector logged `admitted`, UDP 443 reaches the relay, `$id.relay.example.com` resolves to the relay, and the client sends that SNI without Encrypted ClientHello (ECH). See [Local setup troubleshooting](local-setup.md#troubleshooting) for more checks.
 
-## 9. Keep it running
+## 9. Operate the relay
 
-- **Upgrades.** Before 1.0, a minor version may change the wire. Upgrade the
-  relay and its connectors to the same version together.
-- **Limits.** A relay holds up to 1,024 connectors and 1,024 client routes,
-  and drops a route after two minutes without traffic. The
-  [operations guide](operations.md#built-in-limits-and-operational-constraints)
-  lists every limit.
-- **Floods.** Spoofed QUIC Initials can fill the relay's tables. Rate-limit
-  UDP at your provider's edge if your relay is a target.
-- **Logs.** The relay logs nothing about clients by default. With `-debug`
-  it logs to stderr through Go's `log/slog`: a count of Initials dropped for
-  want of a ticket (one line every ten seconds), failed connector admissions,
-  and return datagrams it couldn't send. These lines carry no addresses.
+- **Upgrades:** Before 1.0, minor versions may change the wire protocol. Upgrade the relay and its connectors to the same version together.
+- **Limits:** One relay holds up to 1,024 connectors and 1,024 active client routes, expiring idle routes after 2 minutes. See [Limits and routing constraints](operations.md#limits-and-routing-constraints).
+- **Floods:** Spoofed QUIC Initial packets can fill the pending and route tables. Apply UDP rate limits at your network provider's edge on public relays.
+- **Logs:** By default, the relay logs nothing about clients. With `-debug`, it logs to stderr via `log/slog`: counts of Initials dropped for missing admission tickets (at most one line every 10 seconds), failed connector admissions, and undeliverable return datagrams. Log lines omit client IP addresses.
 
 ## One name per relay
 
-Each relay is a site of its own: its own domain, its own DNS records and its
-own certificate, with no wildcard.
+Each relay instance must have its own domain, DNS records, and host-specific certificate without wildcards.
 
-- **Never put several relays behind one name,** by DNS round robin or a load
-  balancer. A relay keeps its routes, admission tickets, statements and
-  handoff invitations in its own process. A client that reaches another
-  instance finds none of them: a browser whose ticket name
-  `<ticket>.<route-id>.relay.example.com` resolves to the other relay fails,
-  and DNS caching makes the failure stick.
-- **For failover, run a second site,** such as `relay-b.example.com`, and a
-  connector to each from the same identity, as two units. The route ID, and
-  so the pin, is the same at both; a client that knows both names tries the
-  other when one fails. vagus doesn't move a connector between sites itself.
-- **A relay mesh,** instances forwarding to each other so that any of them
-  reaches any route, as Tailscale's DERP servers do, would let one name span
-  several machines. vagus doesn't do that today.
+- **Do not place multiple relays behind one hostname** using DNS round robin or a load balancer. Routes, admission tickets, statements, and native handoff invitations exist only in process memory. A client routed to a different instance will not find its route or ticket, and DNS caching prolongs the failure.
+- **Run a second site for failover.** Deploy a second relay under a separate domain such as `relay-b.example.com` and run a second connector unit using the same identity key. Both sites share the same route ID and pin. Clients configured with both domains fail over when one site is unreachable. vagus does not migrate connectors between sites automatically.
+- **No relay mesh.** Instances do not forward traffic between one another.
 
-## When the relay's host is lost
+## Recovering from a lost relay host
 
-The relay keeps nothing your services or their clients depend on. If its VM,
-disk or state is lost, build a new one with steps 2 to 5 and point DNS at it:
+The relay stores no persistent state required by services or clients. If the host or disk is lost, provision a replacement with steps 2 through 5 and point DNS (or a static IP) to it:
 
-- The binary comes from `pkg.neuroplast.io` again, the certificate from your
-  CA again, and the Turnstile secret, if you use one, from wherever you keep
-  it.
-- The routes, statements, admission tickets and handoff invitations were in
-  memory only. Connectors claim the same route IDs, which come from their own
-  keys, and publish their statements again, so names, pins and pairings stay
-  as they were. Nobody pairs again.
-- While the relay is gone, every connection through it is down, browser
-  sessions included. `vagus connect` keeps retrying under systemd (step 6). A
-  Go service that embeds the connector redials when `Endpoint.Done` closes.
-- Native handoff invitations that were pending must be issued again. Links
-  that native peers made directly, not through the relay, carry on.
+- Reinstall the binary from `pkg.neuroplast.io`, obtain a new TLS certificate from your CA, and restore any Turnstile secret from your secret store.
+- In-memory routes, statements, admission tickets, and pending native handoff invitations are lost when the process stops. Connectors reconnect using their existing identity keys, reclaim the same route IDs, and republish their statements. Hostnames, pins, and client pairings remain valid.
+- Active relayed connections drop during the outage. Supervised `vagus connect` units retry automatically, and embedded Go connectors redial when `Endpoint.Done` closes.
+- Pending native handoff invitations must be reissued. Direct peer connections already established outside the relay continue unaffected.
 
-Two things shorten the outage:
+To minimize downtime, use an unattended launch script with a reassignable static IP (see [AWS Lightsail](#aws-lightsail)) and run a second relay site under its own domain (see [One name per relay](#one-name-per-relay)).
 
-- **A rebuild that runs without you:** a launch script that installs and
-  starts the relay on a fresh instance, as in
-  [On AWS Lightsail](#on-aws-lightsail), with a static address that moves to
-  the new instance so DNS needn't change.
-- **A second relay on another site,** under its own domain, as in
-  [One name per relay](#one-name-per-relay).
+## Recovering from leaked relay credentials
 
-## When the relay's credentials leak
+The relay host holds its TLS private key and certificate, its ACME account key (`/etc/letsencrypt`), and any Turnstile secret. It holds no connector identity keys, leaf keys, or application traffic.
 
-The relay's host holds its TLS key and certificate, the ACME account key
-(certbot's `/etc/letsencrypt`) and the Turnstile secret. It holds no
-connector's key, no service's key and no user data. If they leak:
+If relay credentials leak:
 
-- Someone with network position or control of your DNS can pose as the relay.
-  That gives them what you as the operator have: who connects where and when,
-  and the power to drop or delay traffic. It doesn't give them your services'
-  traffic: clients that pin check certificates the relay never had, and a
-  connector's proof of its name is bound to its own TLS session, so it can't
-  be replayed to the real relay.
-- Clients that don't pin are safe from the key alone, as long as the relay's
-  certificate has no wildcard (step 3).
-- The ACME account key can revoke your certificates, which stops the relay.
+- An attacker with network interception or DNS control can impersonate the relay to gain metadata visibility and drop or delay packets. Pinned clients remain protected because the attacker lacks the service's identity and leaf keys. Connector admission proofs are bound to each control TLS session and cannot be replayed to the real relay.
+- Clients that opt out of pinning remain safe from the leaked key alone provided the relay certificate has no wildcard (step 3).
+- A leaked ACME account key allows revoking the relay certificate, causing downtime.
 
-To recover:
+Recovery steps:
 
-1. Revoke the certificate and issue a new one with a new key:
+1. Revoke the relay certificate and issue a replacement with a new key:
    `sudo certbot revoke --cert-name control.relay.example.com`, then
    `sudo certbot certonly --standalone -d control.relay.example.com`.
-2. Replace the ACME account: deactivate it (`certbot unregister`), register a
-   new one, and update the CAA record's `accounturi`.
-3. Rotate the Turnstile secret in Cloudflare's dashboard and replace the
-   relay's secret file.
-4. Restart the relay.
+2. Deactivate the compromised ACME account (`certbot unregister`), register a new account, and update the CAA record's `accounturi`.
+3. Rotate the Turnstile secret in Cloudflare and update the relay's secret file.
+4. Restart `vagus-relay.service`.
 
-Nothing changes for clients or connectors.
+Clients and connectors require no changes.
 
-## On AWS Lightsail
+## AWS Lightsail
 
-[Lightsail](https://aws.amazon.com/lightsail/) gives you a small VM with a
-static IPv4 address and a firewall in front of it, which is all a relay
-needs. This replaces "a server" in the list at the top and step 4's `ufw`;
-steps 2, 3, 5 and onward are unchanged, run over SSH.
+[AWS Lightsail](https://aws.amazon.com/lightsail/) provides a small VM, a reassignable static IPv4 address, and an external firewall. This section replaces the server requirement and `ufw` (step 4). Run steps 2, 3, 5, and onward over SSH.
 
 ### Create the instance
 
 In the [Lightsail console](https://lightsail.aws.amazon.com):
 
-1. **Create instance.** Pick a region near your users, **Linux/Unix**,
-   **OS Only**, and **Debian 12** or **Ubuntu 24.04 LTS** (both ship systemd
-   newer than 250). Choose **Dual-stack** networking so it has IPv6 too.
-2. **Pick a plan.** The smallest is enough for CPU and memory. What matters is
-   the plan's monthly data transfer allowance: a relay sends on every byte its
-   clients send, in both directions, and transfer above the allowance is
-   billed.
-3. Name it `vagus-relay` and create it.
-4. On the instance's **Networking** tab, **Attach static IP**. A static IP
-   outlives the instance: attach it to a replacement and DNS needs no change.
-5. On the same tab, edit the **IPv4 firewall** to:
+1. Select **Create instance**, pick a region near your users, choose **Linux/Unix**, **OS Only**, and **Debian 12** or **Ubuntu 24.04 LTS** (both ship systemd newer than 250). Enable **Dual-stack** networking for IPv6.
+2. Choose a plan based on monthly data transfer allowance rather than CPU or memory. The relay transmits every proxied byte in both directions, and transfer above the bundle allowance incurs overage charges.
+3. Name the instance `vagus-relay` and create it.
+4. On the **Networking** tab, select **Attach static IP**. A static IP persists across instance replacements without DNS updates.
+5. On the **Networking** tab, configure the **IPv4 firewall**:
 
    | Application | Protocol | Port | Source |
    | --- | --- | --- | --- |
-   | SSH | TCP | 22 | your own address |
-   | HTTP | TCP | 80 | any |
-   | HTTPS | TCP | 443 | any |
-   | Custom | UDP | 443 | any |
-   | Custom | UDP | 19451 | any, or your connectors' addresses |
+   | SSH | TCP | 22 | Your IP address |
+   | HTTP | TCP | 80 | Any |
+   | HTTPS | TCP | 443 | Any |
+   | Custom | UDP | 443 | Any |
+   | Custom | UDP | 19451 | Any, or your connectors' IP addresses |
 
-   and give the **IPv6 firewall** the same rules, without SSH.
+   Apply the same rules to the **IPv6 firewall**, omitting SSH.
 
-Or with the AWS CLI. List the current blueprint and bundle IDs, since they
-change over time:
+To provision the same instance with the AWS CLI, first list current blueprint and bundle IDs:
 
 ```sh
 aws lightsail get-blueprints --query 'blueprints[?type==`os`].[blueprintId,name]' --output table
 aws lightsail get-bundles --query 'bundles[].[bundleId,price,transferPerMonthInGb]' --output table
 ```
 
-Then, with your own region, zone, bundle and address:
+Then create the instance, attach a static IP, and set firewall rules using your region, zone, bundle, and SSH CIDR:
 
 ```sh
 aws lightsail create-instances --instance-names vagus-relay \
@@ -472,34 +362,25 @@ aws lightsail get-instance --instance-name vagus-relay \
   --query 'instance.[publicIpAddress,ipv6Addresses]'
 ```
 
-`put-instance-public-ports` replaces every rule, so its list includes SSH.
-`--user-data` is optional: it is the launch script below.
+`put-instance-public-ports` replaces all existing firewall rules, so include SSH in the JSON array. `--user-data` is optional and points to the launch script below.
 
-### DNS
+### Configure DNS
 
-Point step 1's records at the instance: the `A` records at the static IP,
-the `AAAA` records at the instance's IPv6 address. Lightsail's static IPs are
-IPv4 only, so the IPv6 address changes when you replace the instance: update
-the `AAAA` records then.
+Point the `A` records from step 1 to the static IPv4 address and the `AAAA` records to the instance's IPv6 address. Lightsail static IPs are IPv4-only. Update the `AAAA` records whenever you replace the instance.
 
-### Log in and continue
+### Connect over SSH
 
-Download the region's default key from **Account > SSH keys**, then:
+Download the region's default key from **Account > SSH keys** and connect:
 
 ```sh
 ssh -i LightsailDefaultKey.pem admin@203.0.113.10    # ubuntu@ on Ubuntu
 ```
 
-and continue with step 2. Lightsail's firewall is already open as step 4
-asks; you don't need `ufw` as well.
+Continue from step 2. Lightsail's external firewall replaces `ufw`.
 
-### A rebuild that runs without you
+### Unattended rebuild script
 
-Lightsail runs a launch script as root on an instance's first boot. This one
-does steps 2, 3 and 5, so a replacement instance comes up as a relay once
-you attach the static IP to it. Save it as `relay-launch.sh`, set your domain
-and email, and pass it with `--user-data` (or paste it under **Add launch
-script** in the console):
+Lightsail executes a launch script as root on first boot. This script automates steps 2, 3, and 5 so a replacement instance starts serving once the static IP is attached. Save it as `relay-launch.sh`, set `domain` and `email`, and pass it via `--user-data` or **Add launch script** in the console:
 
 ```sh
 #!/bin/sh
@@ -556,18 +437,10 @@ systemctl daemon-reload
 systemctl enable --now vagus-relay.service
 ```
 
-Each rebuild registers a new ACME account. If your CAA record binds an
-account (step 3), keep that account in your secret store and restore
-certbot's `/etc/letsencrypt/accounts` before the `until` loop, or the new
-account can't get a certificate until you update the record. A Turnstile
-secret is restored the same way, before the relay starts.
+Each rebuild registers a new ACME account. If your CAA record pins an `accounturi` (step 3), restore `/etc/letsencrypt/accounts` from your secret store before the `until` loop, or update the CAA record after registration. Restore any Turnstile secret file before starting the relay.
 
-## Next
+## Next steps
 
-- [Browser admission](admission.md) lets only pages from your own origins open
-  routes, with optional Cloudflare Turnstile. It makes routing ticket-only for
-  every client, so step 8's `quic-echo dial` stops working on that relay.
-- [Native handoff](native-handoff.md) passes routes between programs through
-  the relay's HTTPS listener.
-- [Security and threat model](security.md) says what the relay, the network
-  and the other connectors can and can't do.
+- [Browser admission](admission.md): restrict routing to pages from allowed origins with single-use tickets and optional Cloudflare Turnstile verification. Enabling `-allow-origins` makes routing ticket-only for all clients, which stops step 8's `quic-echo dial` on that relay.
+- [Native handoff](native-handoff.md): pass encrypted route invitations between native programs over the relay's HTTPS listener.
+- [Security and threat model](security.md): review trust boundaries, key roles, and mitigations.

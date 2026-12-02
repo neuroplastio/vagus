@@ -2,94 +2,69 @@
 group: Reference
 order: 40
 nav: Performance
-description: what a packet costs the relay and the connector
+description: Relay and connector per-packet benchmark numbers, test environment, and operational takeaways
 ---
 
 # Performance
 
-What the relay and the connector cost per packet, from the repository's
-benchmarks. The relay does little for each packet: once a client's route is
-known, forwarding a datagram is a map lookup and a queue send, with no
-allocation and no cryptography.
+Per-packet CPU and allocation costs for the relay and connector, measured with the repository's Go benchmarks. On an established client route, the relay forwards a datagram with a map lookup, a pooled buffer copy, and a channel send: zero allocations and no cryptography.
 
-## How these were measured
+## Test environment
 
-- `go test -run='^$' -bench=. -benchmem -count=10` in `pkg/relay`,
-  `pkg/endpoint` and `pkg/endpoint/protocol` (`make bench` runs them once).
-- Go 1.27.4, linux/amd64, an AMD Ryzen 5 5600X (6 cores, 12 threads).
-- The machine was shared and busy while they ran, so each figure is the
-  **fastest of the ten runs**: the closest to the code's own cost. Medians ran
-  up to twice as long. Treat the figures as orders of magnitude, and compare
-  changes on your own machine with `benchstat`.
+- Command: `go test -run='^$' -bench=. -benchmem -count=10` in `pkg/relay`, `pkg/endpoint`, and `pkg/endpoint/protocol` (`make bench` runs them once).
+- Environment: Go 1.27.4, `linux/amd64`, AMD Ryzen 5 5600X (6 cores, 12 threads).
+- Because the host was shared during measurement, each number below is the fastest of 10 runs (closest to code-only cost). Medians ran up to twice as long. Treat these numbers as orders of magnitude and use `benchstat` on your own hardware to evaluate changes.
 
-## The relay
+## Relay benchmarks
 
-### A packet on an established route
+### Established route
 
-Every packet after a connection's first is a short-header QUIC packet from a
-known client address. These use a 1,280-byte packet.
+Packets after the Initial flight are short-header QUIC packets from a known client `IP:port`. These benchmarks use 1,280-byte packets.
 
-| Benchmark | Time per packet | Allocations | What it does |
+| Benchmark | Time per packet | Allocations | Operation |
 | --- | --- | --- | --- |
-| `SelectRouteActive` | 100 ns | 0 | Find the route for a known client address |
-| `ForwardActive` | 220 ns | 0 | Find the route, copy the packet into a pooled buffer and queue it for the connector |
-| `RouterActiveParallel` | 35 ns | 0 | Route lookups and return-path lookups for 64 routes, on all 12 threads at once (time per operation across the whole machine) |
-| `LongHeaderIDs` | 27 ns | 0 | Read the connection IDs from a long header |
+| `SelectRouteActive` | 100 ns | 0 | Look up the route for a known client address |
+| `ForwardActive` | 220 ns | 0 | Look up the route, copy into a pooled buffer, and enqueue for the connector |
+| `RouterActiveParallel` | 35 ns | 0 | Concurrent forward and return lookups across 64 routes on 12 threads (wall time per operation across the machine) |
+| `LongHeaderIDs` | 27 ns | 0 | Parse connection IDs from a QUIC long header |
 
-At 220 ns, one core routes about 4.5 million packets a second, some 5.8 GB/s
-of 1,280-byte packets, before the network and the operating system's UDP
-costs, which dominate in practice.
+At 220 ns per packet, one core can route about 4.5 million packets per second (about 5.8 GB/s of 1,280-byte packets) before NIC and kernel UDP overhead, which dominate in deployment.
 
-### A new connection
+### New connection
 
-A client's first packet is a QUIC Initial. The relay removes its public
-header protection and decrypts it to read the server name, then picks a
-route. Initials that span several packets are reassembled first.
+A client's first packet is a QUIC Initial. The relay removes public header protection, decrypts the payload to read SNI, and binds the route. Multi-packet Initials are reassembled first.
 
-| Benchmark | Time | Allocations | What it does |
+| Benchmark | Time | Allocations | Operation |
 | --- | --- | --- | --- |
-| `InitialPayloadDecrypt/v1` | 2.0 µs | 3 | Decrypt a QUIC v1 Initial's payload |
-| `InitialPayloadDecrypt/v2` | 2.1 µs | 3 | The same for QUIC v2 |
-| `SelectRouteNewSinglePacket` | 4.8 µs | 5 | A new client whose ClientHello fits one packet, through to its route |
-| `SelectRouteNewMultiPacket` | 10.6 µs | 12 | A new client whose ClientHello spans packets (as with post-quantum key shares) |
-| `AdmissionServeHTTP` | 1.5 µs | 14 | Issue a browser admission ticket over HTTP, without TLS |
+| `InitialPayloadDecrypt/v1` | 2.0 µs | 3 | Decrypt a QUIC v1 Initial payload |
+| `InitialPayloadDecrypt/v2` | 2.1 µs | 3 | Decrypt a QUIC v2 Initial payload |
+| `SelectRouteNewSinglePacket` | 4.8 µs | 5 | Parse a single-packet `ClientHello` and select its route |
+| `SelectRouteNewMultiPacket` | 10.6 µs | 12 | Reassemble a multi-packet `ClientHello` (such as post-quantum key shares) and select its route |
+| `AdmissionServeHTTP` | 1.5 µs | 14 | Issue a browser admission ticket over HTTP (excluding TLS) |
 
-A new connection costs the relay microseconds once, and nothing per packet
-after.
+Initial decryption runs once per new connection. Subsequent packets bypass it.
 
-## The connector and the link
+## Connector and control link benchmarks
 
-The connector carries client packets to its backend over the QUIC link to the
-relay. These measure that link over loopback with 1,200-byte packets.
+Measured over loopback using 1,200-byte inner packets on the control link between relay and connector.
 
-| Benchmark | Time per packet | Allocations | What it does |
+| Benchmark | Time per packet | Allocations | Operation |
 | --- | --- | --- | --- |
-| `WriteReadRecord` | 68 ns | 0 | Frame and unframe a packet on a stream link |
-| `LinkSendReceive/stream` | 15.5 µs | 7 | Relay to connector over the link, sending as fast as it accepts (about 77 MB/s) |
-| `LinkSendReceive/datagram` | 21.9 µs | 9 | The same in datagram mode (about 55 MB/s) |
-| `ForwardUDP/stream` | 102 µs | 10 | A whole round trip, one packet at a time: relay to connector, to a UDP echo backend, and back |
-| `ForwardUDP/datagram` | 139 µs | 24 | The same in datagram mode |
+| `WriteReadRecord` | 68 ns | 0 | Frame and unframe a packet in `stream` mode |
+| `LinkSendReceive/stream` | 15.5 µs | 7 | Relay to connector over a `stream` control link at full speed (about 77 MB/s) |
+| `LinkSendReceive/datagram` | 21.9 µs | 9 | Relay to connector over a `datagram` control link at full speed (about 55 MB/s) |
+| `ForwardUDP/stream` | 102 µs | 10 | Full synchronous round trip: relay to connector to UDP echo service and back (`stream` mode) |
+| `ForwardUDP/datagram` | 139 µs | 24 | Full synchronous round trip (`datagram` mode) |
 
-The link is the costly part: each packet crosses QUIC's encryption twice,
-once on the client's own connection and once on the link. One connector link
-moves tens of megabytes a second on one core. `ForwardUDP` waits for each
-reply before sending the next packet, so it measures latency, not
-throughput.
+The control link accounts for most of the CPU cost because each packet is encrypted twice by QUIC: once end to end between client and service, and once on the control link. A single control link sustains tens of megabytes per second on one core. `ForwardUDP` waits for each reply before sending the next packet and measures round-trip latency rather than throughput.
 
-## What this means for a relay
+## Operational takeaways
 
-- **CPU is rarely the limit.** The per-packet work is small and allocation
-  free; the NIC, the kernel's UDP path and the provider's bandwidth allowance
-  come first.
-- **Memory is bounded.** The relay holds at most 1,024 connectors, 1,024
-  client routes and 128 pending Initials, each with fixed-size buffers (see
-  [Security](security.md#4-abusive-clients-and-floods)). A small VM is
-  enough.
-- **Floods cost microseconds each.** An Initial that fails the size or header
-  check costs almost nothing; one that passes costs a decryption of about
-  2 µs. Rate-limit UDP at the edge for a public relay.
+- **CPU is rarely the bottleneck:** Per-packet routing is small and allocation-free. NIC throughput, kernel UDP processing, and provider transfer allowances hit limits first.
+- **Memory is bounded:** The relay caps connectors at 1,024, active client routes at 1,024, and pending Initials at 128 using fixed-size buffers (see [Abusive clients and floods](security.md#4-abusive-clients-and-floods)). A small VM is sufficient.
+- **Flood cost is microseconds per valid Initial:** Datagrams failing the size or header check are dropped immediately. Those passing cost about 2 µs to decrypt. Apply UDP rate limiting at the network edge on public relays.
 
-## Run them yourself
+## Run the benchmarks
 
 ```sh
 mise exec -- make bench

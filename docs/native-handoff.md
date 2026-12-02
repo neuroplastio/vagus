@@ -2,57 +2,40 @@
 group: Guides
 order: 40
 nav: Native handoff
-description: give another program an address or connection string through a link that expires in five minutes, without the service seeing it
+description: Exchange peer-to-peer WireGuard routes and connection credentials through 5-minute encrypted invitations without exposing them to the relay
 ---
 
 # Native handoff
 
-Two native programs (not browsers) often need to pass each other a route: an
-address, a connection string, a peer-to-peer token. Handoff lets one program
-turn its route into a short-lived invitation URL and lets the other redeem it,
-while the service in the middle never sees the route.
+Outside a browser, two native programs do not need to send application traffic through the vagus QUIC relay. They can talk over a peer-to-peer WireGuard tailnet (direct UDP where reachable, or through Tailscale's free DERP relays behind NAT), and vagus only negotiates the start: native handoff seals one machine's tailnet route into a 5-minute encrypted invitation URL that the other machine redeems without revealing the route to the relay.
 
-A route is 1 to 1,024 printable ASCII characters without spaces. vagus does
-not read it: the programs decide what it means, and the recipient checks that
-it is a route it knows how to dial.
+## Bootstrapping a peer-to-peer tailnet
 
-## When to use it
+The main reason to use native handoff is linking two machines behind NAT over a peer-to-peer WireGuard tailnet when the only channel between operators retains history (team chat, email, issue trackers, cloud-synced clipboards, or photographed QR codes).
 
-Use handoff when one program has to tell another how to reach it, and the
-only channel between the people running them keeps what it carries: a team
-chat, an email, a ticket, a QR code someone photographs, a clipboard synced
-to the cloud. Paste the route there and it stays readable for as long as the
-channel keeps it. Send an invitation instead, and the channel keeps a link
-that stopped working five minutes after it was made.
+In `plx`, every machine carries a peer-to-peer WireGuard route written `derp:tc…` (tailcat). Traffic goes direct when both machines can reach each other and falls back to Tailscale's free DERP relays when NAT blocks direct UDP, with no Tailscale account required. The route contains that machine's WireGuard public key, the tunnel's pre-shared key, and its DERP region. Because it includes a pre-shared key, the route is a live credential that must neither remain in chat history nor be readable by a public relay.
 
-A pastebin with an expiry would do that too, but the pastebin reads what you
-paste. The handoff service never sees the route, so you can use a service
-run by someone you don't trust with it, such as a public relay.
+1. On machine A, `plx machine invite` calls `pkg/handoff` against a vagus relay to seal the `derp:tc…` route for 5 minutes and prints an invitation URL and a QR code.
+2. You paste the link into chat or scan the QR code on machine B.
+3. On machine B, `plx machine join '<link>'` resolves the invitation through the relay, decrypts the route locally, and dials the WireGuard tunnel.
+4. Each machine approves the other before establishing the link.
 
-- **Linking a machine ssh can't reach.** A program on one machine offers its
-  peer-to-peer endpoint (an address and a public key) and prints the
-  invitation; you paste it into the same program on the other machine, which
-  resolves it and dials. plx works this way: `plx machine invite` on one
-  machine, `plx machine join <link>` on the other.
-- **Pairing a phone.** A desktop app shows the invitation as a QR code. The
-  phone app scans it and gets the service's address and a pairing token. A
-  photo of the screen is useless five minutes later.
-- **Passing a connection string.** An operator gives a colleague a database
-  URL with its password, or an SSH host with its key fingerprint, through the
-  team's chat. The colleague's tool resolves the link at once. The chat's
-  history keeps only the expired link.
+The relay never sees the `derp:tc…` route or its pre-shared key. Once the tunnel is up, traffic flows over the tailnet without the vagus relay, and the link left in chat stops working after 5 minutes.
 
-Handoff isn't authentication. Anyone who holds the whole invitation can
-redeem it, as many times as they like, until it expires. So the route
-shouldn't be the only thing that lets someone in: the programs still
-authenticate each other when they connect. In plx, each machine has to
-approve the other before they link.
+## Other uses
 
-## Run the service
+Native handoff works for any short-lived credential exchange between native programs over a channel that keeps history:
 
-Enable handoff on a relay with `-native-handoff`. It shares the relay's HTTPS
-listener, certificate and lifecycle with [browser admission](admission.md) when
-both are on:
+- **Pairing a phone:** A desktop program shows the invitation URL as a QR code. The phone app scans it to retrieve the service address and pairing token. A photo of the screen stops working after 5 minutes.
+- **Passing a connection string:** An operator sends a database URL with credentials or an SSH host with its key fingerprint in team chat. The recipient's tool resolves the link immediately, while chat history keeps only an expired URL.
+
+A route is 1 to 1,024 printable ASCII characters with no spaces. vagus treats it as opaque data. The participating programs define its format, and the recipient validates that the resolved route is safe to dial.
+
+Native handoff is not authentication. Anyone holding the full invitation URL can redeem it repeatedly until it expires. The route should not grant access by itself. Programs must still authenticate each other when connecting, as `plx` does by requiring mutual approval before linking.
+
+## Run the handoff service
+
+Enable native handoff on a relay with `-native-handoff`. It shares the relay's HTTPS listener, certificate, and lifecycle with [browser admission](admission.md) when both are enabled:
 
 ```sh
 vagus relay -public=:443 -control=:19451 -domain=relay.example.com \
@@ -60,73 +43,54 @@ vagus relay -public=:443 -control=:19451 -domain=relay.example.com \
   -cert=control.pem -key=control.key
 ```
 
-For handoff alone, use `-https=:443 -native-handoff` and leave out the browser
-admission flags. Public QUIC routing then stays open, as it is without
-admission.
+To enable native handoff without browser admission, pass `-https=:443 -native-handoff` and omit `-allow-origins`. Public QUIC routing remains open by route ID.
 
-Browser tickets use `/v1/routes/<id>`. Offers and redemptions use
-`POST /v1/handoffs`. The handoff handler refuses requests that carry an
-Origin header, so a web page cannot use it.
+Browser admission uses `/v1/routes/<route-id>`. Native handoff offers and redemptions use `POST /v1/handoffs`. The handoff handler rejects any request containing an `Origin` header, blocking web pages from using it.
 
-In Compose, set `NATIVE_HANDOFF=true`; the HTTPS port is already published.
-For handoff alone, also set `RELAY_HTTPS_LISTEN=:19453`.
+In Docker Compose, set `NATIVE_HANDOFF=true`: the HTTPS listener (`RELAY_HTTPS_LISTEN`, default `:19453`) is already on and published.
 
-To run handoff without a relay, on a listener of its own:
+To run native handoff standalone without a relay:
 
 ```sh
 vagus handoff serve -listen :8443 -cert service.pem -key service.key
 ```
 
-## Hand a route over
+## Offer and resolve a route
 
-On the first machine, send the route to `vagus handoff offer` on stdin:
+On the offering machine, pipe the route into `vagus handoff offer`:
 
 ```sh
 printf '%s\n' "$route" | vagus handoff offer -relay https://handoff.example.com
 ```
 
-It prints an invitation URL. Deliver it privately, then on the other machine:
+The command prints an invitation URL. Deliver it over a private channel. On the receiving machine, pipe the invitation into `vagus handoff resolve`:
 
 ```sh
 printf '%s\n' "$invitation" | vagus handoff resolve -relay https://handoff.example.com
 ```
 
-It prints the route. Both commands write a connection capability to stdout:
-keep it private. `-relay` is the origin the recipient expects; `resolve`
-refuses an invitation from any other origin before it sends a request.
+The command prints the original route. Both commands output a connection capability to stdout. Keep the output private. `-relay` specifies the expected HTTPS origin, and `resolve` rejects invitations pointing to any other origin before sending a network request.
 
-## How it works
+## Protocol flow
 
-1. The issuer asks the service for a key, over TLS, with an empty POST.
-2. The service returns a random 256-bit key and a ticket: that key and a
-   five-minute expiry, sealed with a random key the service holds in memory.
-3. The issuer encrypts the route locally with AES-GCM, using the ticket as
-   associated data. Ticket and ciphertext travel together in the
-   invitation's URL fragment.
-4. The recipient posts only the fixed-size ticket. The service opens it,
-   checks the expiry and returns the key. The recipient decrypts locally.
+1. The issuer sends an empty `POST /v1/handoffs` over TLS (`Content-Type: application/octet-stream`).
+2. The service returns a random 256-bit key and a ticket containing that key plus a 5-minute expiry, sealed under a random in-memory wrapping key held by the service process.
+3. The issuer encrypts the route locally with AES-GCM using the returned key and binds the ticket as associated data. The ticket and ciphertext are encoded into the invitation URL's fragment.
+4. The recipient posts only the fixed-size ticket to `/v1/handoffs`. The service unseals it, checks the expiry, and returns the key. The recipient decrypts the route locally.
 
-Neither request carries the route. Redirects are refused.
+Neither HTTP request carries the route, and HTTP redirects are rejected.
 
-An invitation can be redeemed again until it expires or the service restarts.
-Expiry is not revocation or approval: anyone who holds the whole invitation
-can recover the route until then, so the programs authenticate each other
-when they connect. The service can go away once the route is handed over.
+An invitation can be redeemed multiple times until it expires or the service restarts. Expiry does not revoke access or authenticate peers: anyone holding the invitation URL can recover the route before expiry, so peers must authenticate each other when connecting. Once the route is resolved, the handoff service is no longer involved.
 
-Tickets belong to the process that issued them. After a restart or a move to
-a new origin, issue a fresh invitation for any that wasn't redeemed. Behind a
-load balancer, a redemption must reach the process that issued its ticket.
+Tickets are bound to the process that issued them. After a service restart or origin change, reissue any unredeemed invitations. Behind a load balancer, redemption requests must reach the same process that issued the ticket.
 
-## Embed it
+## Embed the Go package
 
-The module `neuroplast.io/vagus/pkg/handoff` uses only the standard library:
+Module `neuroplast.io/vagus/pkg/handoff` depends only on the Go standard library:
 
 ```go
 invitation, err := handoff.Offer(ctx, client, origin, route)
 route, err := handoff.Resolve(ctx, client, origin, invitation)
 ```
 
-Set a deadline on `ctx`. A nil client uses `http.DefaultClient`. Take `origin`
-from your own configuration, never from the invitation. To serve handoff
-inside your own HTTPS server, mount `handoff.NewServer()` at `handoff.Path`;
-a Go program embedding the relay sets `relay.HTTPSOptions.NativeHandoff`.
+Set a deadline on `ctx`. Passing a `nil` client uses `http.DefaultClient`. Read `origin` from trusted configuration, never from the invitation URL. To mount handoff inside your own HTTPS server, register `handoff.NewServer()` at `handoff.Path`. Embedded relays enable it via `relay.HTTPSOptions.NativeHandoff`.
