@@ -1,0 +1,78 @@
+[
+  {
+    "name": "current leaf only",
+    "statement": "82a973746174656d656e74c4d483a36b6579c4208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5ca66c65617665739283a6736861323536c420aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa6e6f745f6265666f7265d6ff6b0e0e00a96e6f745f6166746572d6ff6b1f318083a6736861323536c420bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbaa6e6f745f6265666f7265d6ff6b174880a96e6f745f6166746572d6ff6b286c00a464617461c4086170702064617461a97369676e6174757265c4401d210cf0784148a1d4371563abd0fc7832ba5f4ba11782789f5f0bb79f94ada6c3cd106cbbb469edc541856e9f786a2a60cbab2aaab4f48c3aaa8b3169ae8404",
+    "route": "gr2q7gf5lh6pzfdnurnkvputhpqvjjfvbfhbysv7ikdgkbptzf7a",
+    "now": "2026-12-02T00:00:00Z",
+    "want": "ok",
+    "hashes": [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    ],
+    "data": "6170702064617461"
+  },
+  {
+    "name": "both leaves",
+    "statement": "82a973746174656d656e74c4d483a36b6579c4208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5ca66c65617665739283a6736861323536c420aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa6e6f745f6265666f7265d6ff6b0e0e00a96e6f745f6166746572d6ff6b1f318083a6736861323536c420bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbaa6e6f745f6265666f7265d6ff6b174880a96e6f745f6166746572d6ff6b286c00a464617461c4086170702064617461a97369676e6174757265c4401d210cf0784148a1d4371563abd0fc7832ba5f4ba11782789f5f0bb79f94ada6c3cd106cbbb469edc541856e9f786a2a60cbab2aaab4f48c3aaa8b3169ae8404",
+    "route": "gr2q7gf5lh6pzfdnurnkvputhpqvjjfvbfhbysv7ikdgkbptzf7a",
+    "now": "2026-12-11T00:00:00Z",
+    "want": "ok",
+    "hashes": [
+      "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ],
+    "data": "6170702064617461"
+  },
+  {
+    "name": "next leaf only",
+    "statement": "82a973746174656d656e74c4d483a36b6579c4208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5ca66c65617665739283a6736861323536c420aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa6e6f745f6265666f7265d6ff6b0e0e00a96e6f745f6166746572d6ff6b1f318083a6736861323536c420bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbaa6e6f745f6265666f7265d6ff6b174880a96e6f745f6166746572d6ff6b286c00a464617461c4086170702064617461a97369676e6174757265c4401d210cf0784148a1d4371563abd0fc7832ba5f4ba11782789f5f0bb79f94ada6c3cd106cbbb469edc541856e9f786a2a60cbab2aaab4f48c3aaa8b3169ae8404",
+    "route": "gr2q7gf5lh6pzfdnurnkvputhpqvjjfvbfhbysv7ikdgkbptzf7a",
+    "now": "2026-12-16T00:00:00Z",
+    "want": "ok",
+    "hashes": [
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ],
+    "data": "6170702064617461"
+  },
+  {
+    "name": "every leaf expired",
+    "statement": "82a973746174656d656e74c4d483a36b6579c4208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5ca66c65617665739283a6736861323536c420aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa6e6f745f6265666f7265d6ff6b0e0e00a96e6f745f6166746572d6ff6b1f318083a6736861323536c420bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbaa6e6f745f6265666f7265d6ff6b174880a96e6f745f6166746572d6ff6b286c00a464617461c4086170702064617461a97369676e6174757265c4401d210cf0784148a1d4371563abd0fc7832ba5f4ba11782789f5f0bb79f94ada6c3cd106cbbb469edc541856e9f786a2a60cbab2aaab4f48c3aaa8b3169ae8404",
+    "route": "gr2q7gf5lh6pzfdnurnkvputhpqvjjfvbfhbysv7ikdgkbptzf7a",
+    "now": "2026-12-22T00:00:00Z",
+    "want": "no-valid-leaf"
+  },
+  {
+    "name": "not yet valid",
+    "statement": "82a973746174656d656e74c4d483a36b6579c4208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5ca66c65617665739283a6736861323536c420aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa6e6f745f6265666f7265d6ff6b0e0e00a96e6f745f6166746572d6ff6b1f318083a6736861323536c420bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbaa6e6f745f6265666f7265d6ff6b174880a96e6f745f6166746572d6ff6b286c00a464617461c4086170702064617461a97369676e6174757265c4401d210cf0784148a1d4371563abd0fc7832ba5f4ba11782789f5f0bb79f94ada6c3cd106cbbb469edc541856e9f786a2a60cbab2aaab4f48c3aaa8b3169ae8404",
+    "route": "gr2q7gf5lh6pzfdnurnkvputhpqvjjfvbfhbysv7ikdgkbptzf7a",
+    "now": "2026-11-30T00:00:00Z",
+    "want": "no-valid-leaf"
+  },
+  {
+    "name": "a leaf valid for two weeks",
+    "statement": "82a973746174656d656e74c48183a36b6579c4208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5ca66c65617665739183a6736861323536c420ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccaa6e6f745f6265666f7265d6ff6b0e0e00a96e6f745f6166746572d6ff6b208300a464617461c400a97369676e6174757265c44012a21f8f7e37d0e27155fea8d52ff27ca4457e93d61efa102b9fbcd91a56ba1732e9225b487b85a590f6b991dcb4255c35485334c3e684c7d18a8c4c12593309",
+    "route": "gr2q7gf5lh6pzfdnurnkvputhpqvjjfvbfhbysv7ikdgkbptzf7a",
+    "now": "2026-12-02T00:00:00Z",
+    "want": "no-valid-leaf"
+  },
+  {
+    "name": "another key's route",
+    "statement": "82a973746174656d656e74c48183a36b6579c4208139770ea87d175f56a35466c34c7ecccb8d8a91b4ee37a25df60f5b8fc9b394a66c65617665739183a6736861323536c420aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa6e6f745f6265666f7265d6ff6b0e0e00a96e6f745f6166746572d6ff6b1f3180a464617461c400a97369676e6174757265c44013ec317bd649ff4ff43220afc378a88f241a8c5f6db6b09f3c8c1197e4d0301844a10e1544ea2c7fff2807e1a8c6aa5b975f72f2145f1256f97afda9dd737709",
+    "route": "gr2q7gf5lh6pzfdnurnkvputhpqvjjfvbfhbysv7ikdgkbptzf7a",
+    "now": "2026-12-02T00:00:00Z",
+    "want": "wrong-route"
+  },
+  {
+    "name": "a flipped signature bit",
+    "statement": "82a973746174656d656e74c4d483a36b6579c4208a88e3dd7409f195fd52db2d3cba5d72ca6709bf1d94121bf3748801b40f6f5ca66c65617665739283a6736861323536c420aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa6e6f745f6265666f7265d6ff6b0e0e00a96e6f745f6166746572d6ff6b1f318083a6736861323536c420bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbaa6e6f745f6265666f7265d6ff6b174880a96e6f745f6166746572d6ff6b286c00a464617461c4086170702064617461a97369676e6174757265c4401d210cf0784148a1d4371563abd0fc7832ba5f4ba11782789f5f0bb79f94ada6c3cd106cbbb469edc541856e9f786a2a60cbab2aaab4f48c3aaa8b3169ae8405",
+    "route": "gr2q7gf5lh6pzfdnurnkvputhpqvjjfvbfhbysv7ikdgkbptzf7a",
+    "now": "2026-12-02T00:00:00Z",
+    "want": "wrong-route"
+  },
+  {
+    "name": "not a statement",
+    "statement": "c0ffee",
+    "route": "gr2q7gf5lh6pzfdnurnkvputhpqvjjfvbfhbysv7ikdgkbptzf7a",
+    "now": "2026-12-02T00:00:00Z",
+    "want": "malformed"
+  }
+]
