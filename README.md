@@ -195,10 +195,11 @@ browser example.
 
 ## Security
 
-Report a vulnerability to
-[security@neuroplast.io](mailto:security@neuroplast.io), privately, before
-anything public. The [threat model](docs/security.md) says what vagus does
-and doesn't protect.
+To report a vulnerability, follow
+[neuroplastio's security policy](https://github.com/neuroplastio/.github/blob/main/SECURITY.md):
+email [security@neuroplast.io](mailto:security@neuroplast.io), never a
+public issue. The [threat model](docs/security.md) says what vagus does and
+doesn't protect.
 
 ## License
 

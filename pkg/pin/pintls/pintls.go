@@ -25,9 +25,10 @@ import (
 // identity key makes.
 const leafContext = "vagus leaf v1\x00"
 
-// ExtensionOID identifies the leaf extension: an arc under 2.25, the UUID
-// arc, small enough for Go's certificate parser, which takes arcs of 31 bits
-// at most.
+// ExtensionOID identifies the leaf extension. It is the one place the number
+// lives. Today it is an arc under 2.25, the UUID arc, small enough for Go's
+// certificate parser (arcs of 31 bits at most); before v0.1.0 it moves under
+// neuroplastio's IANA Private Enterprise Number.
 var ExtensionOID = asn1.ObjectIdentifier{2, 25, 1466905015}
 
 // LeafOf is cert as a statement lists it.

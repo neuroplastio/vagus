@@ -1,6 +1,6 @@
 export type RefusalCode =
   | "no-statement" | "wrong-route" | "no-valid-leaf" | "malformed"
-  | "no-webtransport" | "no-ed25519";
+  | "no-webtransport" | "no-hash-pinning" | "no-ed25519";
 export class VagusError extends Error {
   code: RefusalCode;
 }

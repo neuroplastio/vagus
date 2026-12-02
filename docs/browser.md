@@ -1,3 +1,10 @@
+---
+group: Guides
+order: 10
+nav: Browser client
+description: JavaScript, TypeScript and TinyGo, with the route ID as the pin
+---
+
 # Browser client (JavaScript, TypeScript and TinyGo)
 
 The browser client opens WebTransport sessions to a service behind a vagus
@@ -57,17 +64,27 @@ A refusal is a `VagusError` whose `code` says why:
 | `no-valid-leaf` | No certificate the statement lists is valid now (a page away for two weeks needs the service to have published since) |
 | `malformed` | The bytes aren't a statement |
 | `no-webtransport` | This browser has no WebTransport |
+| `no-hash-pinning` | This browser's WebTransport ignores `serverCertificateHashes`, so a pinned dial would silently fall back to Web PKI |
 | `no-ed25519` | This browser's WebCrypto can't check Ed25519 (JavaScript check only) |
 
 In TinyGo, `pkg/browser` checks the statement in Go with `pkg/pin` and hands
 `client.mjs` only the verified hashes; it returns `pin.ErrWrongRoute`,
-`pin.ErrNoValidLeaf` and `browser.ErrNoStatement` by name. Both checks run
-the same test vectors.
+`pin.ErrNoValidLeaf`, `browser.ErrNoStatement`, `browser.ErrNoWebTransport`
+and `browser.ErrNoHashPinning` by name. Both checks run the same test
+vectors.
 
-**Browsers.** Pinned WebTransport (`serverCertificateHashes`) needs Chrome or
-Edge 100, Firefox 125 or Safari 26.4. Checking a statement in JavaScript
-also needs Ed25519 in WebCrypto: Chrome or Edge 137, Firefox 129, Safari 17.
-The TinyGo path checks Ed25519 itself, so it needs only the first.
+**Hash pinning is checked, not assumed.** A browser drops the options it
+doesn't know, so one with WebTransport but without `serverCertificateHashes`
+(Firefox 114 to 124, ESR 115 among them) would dial with Web PKI and no
+error. Before a pinned dial, `dial` checks once per page that the browser
+reads the option, and refuses with `no-hash-pinning` if it doesn't.
+
+**Browsers.**
+
+| Path | Chrome, Edge | Firefox | Safari | Why |
+| --- | --- | --- | --- | --- |
+| JavaScript (`client.mjs` checks the statement) | 137 | 129 | 26.4 | Pinned WebTransport, and Ed25519 in WebCrypto |
+| TinyGo (`pkg/browser` checks it in Go) | 100 | 125 | 26.4 | Pinned WebTransport alone |
 
 **Content Security Policy.** A page with a CSP allows the relay's HTTPS
 origin and the services' WebTransport URLs in `connect-src`, with
@@ -234,7 +251,8 @@ GOTOOLCHAIN=local tinygo build -target=wasm -no-debug -o dist/app.wasm ./cmd/web
 Standard Go (`GOOS=js GOARCH=wasm`) works too, with
 `$(go env GOROOT)/lib/wasm/wasm_exec.js`. Never mix one's `wasm_exec.js`
 with the other's module. The statement check adds about 290 KB to a TinyGo
-module (110 KB gzipped): `crypto/ed25519` and msgp. A page that wants to
+module (110 KB gzipped), spread over msgp, `crypto/ed25519`, and the FIPS
+140 module the standard library's SHA-2 brings with it. A page that wants to
 spare it can check statements in JavaScript and pass `CertificateHashes`.
 
 ## Try it on one machine

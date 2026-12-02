@@ -1,9 +1,17 @@
+---
+group: Reference
+order: 30
+nav: Security and threat model
+description: what each party can see and do
+---
+
 # Security and threat model
 
 This document defines the trust boundaries, cryptographic controls, threat
-model and residual risks of vagus. Report a vulnerability to
-[security@neuroplast.io](mailto:security@neuroplast.io), privately, before
-anything public.
+model and residual risks of vagus. To report a vulnerability, follow
+[neuroplastio's security policy](https://github.com/neuroplastio/.github/blob/main/SECURITY.md):
+email [security@neuroplast.io](mailto:security@neuroplast.io), never a
+public issue.
 
 [Browser route admission](admission.md) adds origin checks, temporary
 hostnames, source limits and optional Turnstile verification on top of what
@@ -58,8 +66,10 @@ The service's identity key vouches for its TLS certificates in two ways
   then pins the hashes it lists through WebTransport's
   `serverCertificateHashes`.
 - **The leaf extension.** Each leaf carries the identity key's signature over
-  the leaf's public key, in a non-critical extension (OID
-  `2.25.1466905015`). A native client checks it during the handshake with
+  the leaf's public key, in a non-critical extension
+  (`pintls.ExtensionOID`, today `2.25.1466905015`; before v0.1.0 it moves
+  under neuroplastio's IANA Private Enterprise Number, which changes the
+  wire). A native client checks it during the handshake with
   `pintls.ClientConfig(routeID, …)` and needs no statement.
 
 Both signatures use their own context string (`vagus statement v1`,
@@ -79,8 +89,10 @@ was away for two weeks needs a fresh statement.
 (`no-statement`), a statement or leaf another key signed (`wrong-route`), no
 leaf valid now or one valid for 14 days or more (`no-valid-leaf`), and bytes
 that aren't a statement (`malformed`). The browser client also refuses when
-the browser has no WebTransport (`no-webtransport`), or, in JavaScript, no
-Ed25519 in WebCrypto (`no-ed25519`). The Go and JavaScript checks run the same
+the browser has no WebTransport (`no-webtransport`), when its WebTransport
+ignores `serverCertificateHashes` and would fall back to Web PKI unnoticed
+(`no-hash-pinning`), or, in JavaScript, when it has no Ed25519 in WebCrypto
+(`no-ed25519`). The Go and JavaScript checks run the same
 test vectors (`pkg/pin/testdata/vectors.json`).
 
 **A statement carries no freshness of its own.** A relay can serve an older

@@ -19,6 +19,8 @@ const STATEMENT_CONTEXT = new TextEncoder().encode("vagus statement v1\0");
 //   no-valid-leaf   no certificate the statement lists is valid now
 //   malformed       the statement isn't one
 //   no-webtransport this browser has no WebTransport
+//   no-hash-pinning this browser's WebTransport ignores serverCertificateHashes,
+//                   so a pinned dial would fall back to Web PKI unnoticed
 //   no-ed25519      this browser's WebCrypto has no Ed25519 to check with
 export class VagusError extends Error {
   constructor(code, message) {
@@ -26,6 +28,31 @@ export class VagusError extends Error {
     this.name = "VagusError";
     this.code = code;
   }
+}
+
+// hashPinning reports whether this browser's WebTransport reads
+// serverCertificateHashes. WebIDL drops dictionary members a browser doesn't
+// know, so a browser without hash pinning would dial with Web PKI instead,
+// with no error. The probe passes a getter that throws: a browser that reads
+// the member throws from its constructor before it opens anything; one that
+// doesn't returns a session, which is closed at once.
+let hashPinning;
+function hashPinningSupported() {
+  if (hashPinning !== undefined) return hashPinning;
+  const probe = new Error("probe");
+  let read = false;
+  try {
+    const session = new WebTransport("https://hash-pinning-probe.invalid/", {
+      get serverCertificateHashes() { read = true; throw probe; },
+    });
+    session.closed?.catch(() => {});
+    session.ready?.catch(() => {});
+    session.close?.();
+  } catch (e) {
+    if (e !== probe) read = false;
+  }
+  hashPinning = read;
+  return read;
 }
 
 function relayOrigin(relayURL) {
@@ -120,6 +147,9 @@ export async function dial(url, {
   }
 
   const options = {};
+  if (hashes && !hashPinningSupported()) {
+    throw new VagusError("no-hash-pinning", "this browser's WebTransport can't pin a certificate");
+  }
   if (hashes) {
     options.serverCertificateHashes = hashes.map(value => ({ algorithm: "sha-256", value }));
     // A pinned session never shares a connection another session opened.

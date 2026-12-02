@@ -24,6 +24,23 @@ type Session struct {
 // holds none for the route, or Options names no relay to fetch one from.
 var ErrNoStatement = errors.New("browser: no statement for this route")
 
+// ErrNoWebTransport: this browser has no WebTransport.
+var ErrNoWebTransport = errors.New("browser: this browser has no WebTransport")
+
+// ErrNoHashPinning: this browser's WebTransport ignores
+// serverCertificateHashes, so a pinned dial would fall back to Web PKI
+// unnoticed. Dial refuses instead.
+var ErrNoHashPinning = errors.New("browser: this browser's WebTransport can't pin a certificate")
+
+// refusals are client.mjs's refusal codes Go names.
+var refusals = map[string]error{
+	"no-statement":    ErrNoStatement,
+	"wrong-route":     pin.ErrWrongRoute,
+	"no-valid-leaf":   pin.ErrNoValidLeaf,
+	"no-webtransport": ErrNoWebTransport,
+	"no-hash-pinning": ErrNoHashPinning,
+}
+
 // Options says how Dial pins the service. The first of these it has decides:
 //
 //   - CertificateHashes: SHA-256 digests the page already trusts.
@@ -83,7 +100,8 @@ func (s *Session) Done() <-chan struct{} { return s.done }
 // Dial opens a WebTransport session to url, https://<route ID>.<domain>/...,
 // pinned as opts says. It checks a statement here, in Go, and hands the
 // browser only the verified hashes. It returns pin.ErrWrongRoute,
-// pin.ErrNoValidLeaf and ErrNoStatement by name. The context bounds the
+// pin.ErrNoValidLeaf, ErrNoStatement, ErrNoWebTransport and ErrNoHashPinning
+// by name. The context bounds the
 // handshake. Close the returned session to end its lifetime.
 func Dial(ctx context.Context, url string, opts Options) (*Session, error) {
 	if err := ctx.Err(); err != nil {
@@ -215,9 +233,22 @@ func observe(promise js.Value) <-chan result {
 		return nil
 	})
 	reject = js.FuncOf(func(_ js.Value, args []js.Value) any {
-		settle(result{err: errors.New(js.Global().Get("String").Invoke(args[0]).String())})
+		settle(result{err: jsError(args[0])})
 		return nil
 	})
 	promise.Call("then", resolve, reject)
 	return done
+}
+
+// jsError is a rejection as a Go error: a refusal client.mjs names, by its
+// Go name, else the value's text.
+func jsError(v js.Value) error {
+	if v.Type() == js.TypeObject {
+		if code := v.Get("code"); code.Type() == js.TypeString {
+			if err, ok := refusals[code.String()]; ok {
+				return err
+			}
+		}
+	}
+	return errors.New(js.Global().Get("String").Invoke(v).String())
 }

@@ -18,10 +18,18 @@ function transport(t, ctor) {
   });
 }
 
+// A WebTransport that converts its options as WebIDL does: it reads each
+// member it knows, serverCertificateHashes among them.
 class Recording {
   closed = Promise.resolve();
   ready = Promise.resolve();
-  constructor(url, options) { this.url = url; this.options = options; }
+  constructor(url, options = {}) {
+    const { allowPooling, serverCertificateHashes } = options;
+    this.url = url;
+    this.options = {};
+    if (allowPooling !== undefined) this.options.allowPooling = allowPooling;
+    if (serverCertificateHashes !== undefined) this.options.serverCertificateHashes = serverCertificateHashes;
+  }
 }
 
 for (const v of vectors) {
@@ -71,6 +79,37 @@ test("dial refuses by name and never opens WebTransport", async t => {
   await assert.rejects(dial(url, { statement: hex(other.statement), now: new Date(other.now) }), code("wrong-route"));
   await assert.rejects(dial(url, { statement: hex(good.statement), now: new Date("2027-01-01T00:00:00Z") }), code("no-valid-leaf"));
   await assert.rejects(dial(url, { statement: hex("c0ffee") }), code("malformed"));
+});
+
+test("a browser that ignores serverCertificateHashes is refused, never dialed with Web PKI", async () => {
+  // A fresh module instance, since the probe's answer is kept per page.
+  const fresh = await import("./client.mjs?ignores-hashes");
+  let dialed = 0, probes = 0;
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "WebTransport");
+  Object.defineProperty(globalThis, "WebTransport", { configurable: true, value: class {
+    closed = Promise.resolve();
+    ready = Promise.resolve();
+    // Like Firefox 114 to 124: allowPooling is known, the hashes are not.
+    constructor(url, options = {}) {
+      void options.allowPooling;
+      if (url.includes("probe")) probes++; else dialed++;
+    }
+    close() {}
+  } });
+  try {
+    const url = "https://" + good.route + ".relay.example/";
+    const code = e => e instanceof fresh.VagusError && e.code === "no-hash-pinning";
+    await assert.rejects(fresh.dial(url, { statement: hex(good.statement), now: new Date(good.now) }), code);
+    await assert.rejects(fresh.dial(url, { certificateHashes: [new Uint8Array(32)] }), code);
+    assert.equal(dialed, 0);
+    assert.equal(probes, 1);
+    // Opting out needs no pinning, so it still dials.
+    await fresh.dial(url, { trustRelayOperator: true });
+    assert.equal(dialed, 1);
+  } finally {
+    if (descriptor) Object.defineProperty(globalThis, "WebTransport", descriptor);
+    else delete globalThis.WebTransport;
+  }
 });
 
 test("without WebTransport, dial refuses by name", async t => {
