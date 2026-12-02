@@ -5,7 +5,7 @@ go 1.26.0
 require (
 	github.com/quic-go/quic-go v0.59.0
 	github.com/tinylib/msgp v1.6.5
-	neuroplast.io/vagus/pkg/pin v0.0.0-20261202130923-1fbd760df24a
+	neuroplast.io/vagus/pkg/pin v0.0.0-20261202133324-36eb3b14b84d
 	neuroplast.io/vagus/pkg/session v0.0.0-20261202122948-6a354a4473f3
 )
 
