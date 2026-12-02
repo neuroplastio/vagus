@@ -118,6 +118,9 @@ Starts the public QUIC v1/v2 SNI router and the control listener for connectors.
 | `-allow-origins` | *(disabled)* | Comma-separated exact page origins allowed to request admission tickets |
 | `-admission-rate` | `0` *(default 30)* | Admission attempts per minute per IPv4 address or IPv6 `/64` |
 | `-turnstile-secret-file` | *(optional)* | Path to Cloudflare Turnstile secret file requiring challenge verification |
+| `-debug` | `false` | Log at debug level: Initials dropped for want of an admission ticket (one line every ten seconds, with a count), failed connector admissions, dropped return datagrams |
+
+With `-allow-origins`, routing is ticket-only for every client: a dial to `<route-id>.<domain>` without a ticket is dropped and times out, native clients included. See [Browser route admission](admission.md).
 
 ### `vagus connect`
 

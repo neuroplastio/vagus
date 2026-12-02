@@ -9,6 +9,8 @@ description: let only your own web pages open routes
 
 Use protected mode when the relay should issue routes only to pages on an operator-controlled list of origins. It applies to every connector on that relay. With admission disabled, the relay routes by stable endpoint ID. Connectors and their outbound protocol work with either mode.
 
+**Admission makes routing ticket-only, for every client.** With `-allow-origins` set, the relay opens a route only for an HTTP/3 client that dials `<ticket>.<route-id>.<domain>` from the address the ticket was issued to. A dial to `<route-id>.<domain>`, including from a native client such as `quic-echo` or your own Go program, is dropped without an answer and looks like a timeout. Run native clients against a relay without `-allow-origins`. The relay reports these drops only at debug level (`vagus relay -debug`), as one line every ten seconds with a count.
+
 ## Run the relay
 
 In the [Compose example](../examples/compose/docker-compose.yaml), the relay already publishes HTTPS on TCP 443. Set `ADMISSION_ORIGINS` to enable ticket-only routing, then start the relay.

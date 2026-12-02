@@ -327,8 +327,9 @@ and the client sends that name (without Encrypted ClientHello). The
   lists every limit.
 - **Floods.** Spoofed QUIC Initials can fill the relay's tables. Rate-limit
   UDP at your provider's edge if your relay is a target.
-- **Logs.** The relay logs to stderr through Go's `log/slog`: failed
-  admissions at debug level, oversize datagrams once per link as a warning.
+- **Logs.** The relay logs to stderr through Go's `log/slog`: oversize
+  datagrams once per link as a warning; with `-debug`, failed connector
+  admissions and Initials dropped for want of a ticket.
 
 ## One name per relay
 
@@ -559,7 +560,8 @@ secret is restored the same way, before the relay starts.
 ## Next
 
 - [Browser admission](admission.md) lets only pages from your own origins open
-  routes, with optional Cloudflare Turnstile.
+  routes, with optional Cloudflare Turnstile. It makes routing ticket-only for
+  every client, so step 8's `quic-echo dial` stops working on that relay.
 - [Native handoff](native-handoff.md) passes routes between programs through
   the relay's HTTPS listener.
 - [Security and threat model](security.md) says what the relay, the network

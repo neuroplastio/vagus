@@ -240,3 +240,21 @@ func TestRateTableEvictsInsteadOfGlobalLockout(t *testing.T) {
 		t.Fatalf("expired rate state retained: rates=%d order=%d ipv6Alloc=%d", len(i.rates), i.rateOrder.Len(), len(i.ipv6Alloc))
 	}
 }
+
+// A flood of unticketed Initials costs a counter: the first is reported at
+// once, the rest in one line per unticketedEvery.
+func TestUnticketedReports(t *testing.T) {
+	var r router
+	t0 := time.Unix(1_800_000_000, 0)
+	if n, ok := r.countUnticketed(t0); !ok || n != 1 {
+		t.Fatalf("first drop: %d, %v", n, ok)
+	}
+	for i := range 99 {
+		if _, ok := r.countUnticketed(t0.Add(time.Duration(i) * time.Millisecond)); ok {
+			t.Fatalf("drop %d reported inside the interval", i)
+		}
+	}
+	if n, ok := r.countUnticketed(t0.Add(unticketedEvery)); !ok || n != 100 {
+		t.Fatalf("after the interval: %d, %v", n, ok)
+	}
+}

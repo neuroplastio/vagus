@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -81,8 +82,12 @@ func runRelay(ctx context.Context, args []string) error {
 	origins := f.String("allow-origins", "", "comma-separated exact page origins")
 	rate := f.Int("admission-rate", 0, "attempts per minute per IPv4 address or IPv6 /64 (default 30)")
 	secretFile := f.String("turnstile-secret-file", "", "require a Turnstile challenge using this secret file")
+	debug := f.Bool("debug", false, "log at debug level: Initials dropped for want of an admission ticket, failed connector admissions, dropped return datagrams")
 	if err := f.Parse(args); err != nil {
 		return err
+	}
+	if *debug {
+		slog.SetLogLoggerLevel(slog.LevelDebug)
 	}
 	if *domain == "" || *certFile == "" || *keyFile == "" {
 		return errors.New("-domain, -cert and -key required")

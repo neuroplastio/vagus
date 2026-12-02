@@ -92,6 +92,35 @@ type router struct {
 	next            uint32
 	udp             *net.UDPConn
 	suffix          string
+
+	// unticketed counts the Initials admitted mode dropped for want of a
+	// ticket since the last report; unticketedNext is when the next report
+	// may be logged, in Unix nanoseconds.
+	unticketed     atomic.Uint64
+	unticketedNext atomic.Int64
+}
+
+// unticketedEvery spaces the debug reports of dropped Initials, so a flood
+// costs a counter increment, not a log line.
+const unticketedEvery = 10 * time.Second
+
+// dropUnticketed counts an Initial admitted mode dropped because no ticket
+// covers it, and logs the count at debug level at most every unticketedEvery.
+// Without that line an operator sees a dial by route ID time out with
+// nothing in the log.
+func (r *router) dropUnticketed() {
+	if n, ok := r.countUnticketed(time.Now()); ok {
+		slog.Debug("dropped QUIC Initials without an admission ticket: with -allow-origins, clients must dial <ticket>.<route-id>", "count", n)
+	}
+}
+
+func (r *router) countUnticketed(now time.Time) (uint64, bool) {
+	r.unticketed.Add(1)
+	next := r.unticketedNext.Load()
+	if now.UnixNano() < next || !r.unticketedNext.CompareAndSwap(next, now.Add(unticketedEvery).UnixNano()) {
+		return 0, false
+	}
+	return r.unticketed.Swap(0), true
 }
 
 func sourceBucket(ip netip.Addr) netip.Prefix {
@@ -348,6 +377,9 @@ func (r *router) selectRoute(addr netip.AddrPort, b []byte) (*route, [][]byte) {
 	ip := addr.Addr().Unmap()
 	if format == nil || (r.issuer != nil && r.issuer.waiting[ip] == 0) {
 		r.mu.RUnlock()
+		if format != nil {
+			r.dropUnticketed()
+		}
 		return nil, nil
 	}
 	r.mu.RUnlock()
@@ -372,6 +404,7 @@ func (r *router) selectRoute(addr netip.AddrPort, b []byte) (*route, [][]byte) {
 		return p, nil
 	}
 	if r.issuer != nil && r.issuer.waiting[ip] == 0 {
+		r.dropUnticketed()
 		return nil, nil
 	}
 
@@ -453,6 +486,7 @@ func (r *router) selectRoute(addr netip.AddrPort, b []byte) (*route, [][]byte) {
 	if r.issuer != nil {
 		label, stable, found := strings.Cut(id, ".")
 		if !h3 || !found || r.endpoints[stable] == nil || r.issuer.tickets[label].endpoint != r.endpoints[stable] {
+			r.dropUnticketed()
 			return nil, nil
 		}
 		l = r.issuer.consume(label, ip, time.Now())
