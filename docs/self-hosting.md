@@ -1,3 +1,10 @@
+---
+group: Start
+order: 20
+nav: Self-hosting
+description: your own relay on a public server, from DNS to systemd, with AWS Lightsail and what to do when a relay is lost or leaks
+---
+
 # Self-hosting a relay
 
 This guide runs a vagus relay on a server of your own and puts a service
@@ -44,11 +51,12 @@ sudo install -m 0755 ./bin/vagus /usr/local/bin/vagus
 ```
 
 The key above is the release key; the repository's release workflow pins the
-same one. Or build from source with Go 1.27:
+same one. Or build from a checkout with Go 1.27:
 
 ```sh
-go install neuroplast.io/vagus/cmd/vagus@latest
-sudo install -m 0755 "$(go env GOPATH)/bin/vagus" /usr/local/bin/vagus
+git clone https://github.com/neuroplastio/vagus && cd vagus
+go build -o vagus ./cmd/vagus
+sudo install -m 0755 vagus /usr/local/bin/vagus
 ```
 
 The container image is `ghcr.io/neuroplastio/vagus`, with build provenance;
@@ -278,10 +286,10 @@ others' services share the relay: it would let your service answer for theirs.
 ## 8. Check it
 
 The [echo example](../examples/quic-echo) works across the internet as it does on
-one machine. Install it where you need it:
+one machine. Build it from a checkout where you need it:
 
 ```sh
-go install neuroplast.io/vagus/examples/quic-echo@latest
+go build -o quic-echo ./examples/quic-echo
 ```
 
 On the service's machine, in place of your own service, as a user in the
