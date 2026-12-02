@@ -1,3 +1,10 @@
+---
+group: Guides
+order: 30
+nav: Go integration
+description: embed the relay or the connector, and pin your service's certificate
+---
+
 # Embed the outbound connector
 
 Applications can expose an existing QUIC listener by importing `neuroplast.io/vagus/pkg/endpoint`. Supply a persistent Ed25519 `crypto.Signer`, the TLS trust configuration for your relay, and the UDP address of your listener. Call `endpoint.Dial`, then `ForwardUDP`. Your application owns the backend listener and its shutdown context; `neuroplast.io/vagus/pkg/pin/pintls` gives it certificates its clients can pin to the route ID ([below](#pinning-your-services-certificate)).

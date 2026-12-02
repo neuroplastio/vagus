@@ -1,3 +1,10 @@
+---
+group: Guides
+order: 20
+nav: Browser admission
+description: let only your own web pages open routes
+---
+
 # Browser route admission
 
 Use protected mode when the relay should issue routes only to pages on an operator-controlled list of origins. It applies to every connector on that relay. With admission disabled, the relay routes by stable endpoint ID. Connectors and their outbound protocol work with either mode.

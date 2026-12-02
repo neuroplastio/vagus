@@ -1,3 +1,10 @@
+---
+group: Reference
+order: 20
+nav: Protocol
+description: admission, statements, routing and framing on the wire
+---
+
 # Protocol
 
 This document describes the `vagus/1` tunnel protocol, the QUIC Initial SNI router, and the wire formats implemented in `pkg/endpoint/protocol`, `pkg/relay`, and `pkg/endpoint`. For trust boundaries, threat analysis, and operator security guidance, see [Security and threat model](security.md).

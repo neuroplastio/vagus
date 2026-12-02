@@ -1,3 +1,10 @@
+---
+group: Reference
+order: 40
+nav: Performance
+description: what a packet costs the relay and the connector
+---
+
 # Performance
 
 What the relay and the connector cost per packet, from the repository's

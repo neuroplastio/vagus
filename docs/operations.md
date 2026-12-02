@@ -1,3 +1,10 @@
+---
+group: Reference
+order: 10
+nav: Operations
+description: the CLI reference, Docker Compose, framing modes, supervision and limits
+---
+
 # Operations
 
 This is the reference for running `vagus relay` and `vagus connect`: topology, containers, DNS, certificates, the CLI, framing modes, supervision and limits. For a step-by-step setup on a server of your own, start with [Self-hosting](self-hosting.md).

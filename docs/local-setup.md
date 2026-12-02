@@ -1,3 +1,10 @@
+---
+group: Start
+order: 10
+nav: Local setup
+description: credentials, attaching your own service on one machine, and troubleshooting
+---
+
 # Local setup
 
 This guide walks through verifying a checkout, generating local credentials with `vagus bootstrap`, and routing a local QUIC or WebTransport service through the relay on loopback.
