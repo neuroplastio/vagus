@@ -117,6 +117,21 @@ Read a step's numbers with these in mind:
 - **The relay-wide caps still hold:** 4,096 sessions, 256 for each connector, 1,024 QUIC routes, 1,024 connectors and 128 pending Initials. The tool attaches enough connectors for its largest session step, at most 16 handshakes at a time per connector, which is the connector's own limit.
 - **The `quic` test measures forwarding, not QUIC.** Its first flights are real quic-go Initials, decrypted and routed by SNI as any client's. The packets after them are short-header packets of random bytes, which the relay forwards unread as it does a real connection's. A route lasts 2 minutes without packets, and the table holds 1,024, so run `quic` once per 2 minutes.
 
+### A 2-vCPU, 512 MB relay
+
+These are the results on 2026-12-03 for an AWS Lightsail `nano_3_0` relay: 2 burstable vCPUs and 512 MB, with about 410 MB usable and no swap. It ran stock Ubuntu 24.04 with no sysctl tuning, `vagus` at 98d5b04, and no `GOMEMLIMIT`. The load came from an 8-vCPU VM in the same zone, over private addresses. The load machine never used more than 40% of its CPU, so every limit below is the relay's.
+
+| Test | Highest clean step | Where it breaks | What gives out |
+| --- | --- | --- | --- |
+| `throughput` | 4 sessions: 123 MB/s each way (about 2 Gbit/s on the NIC) | Falls to 110 MB/s at 64 sessions and 70 MB/s at 512. At 768, 11 MB/s, then the relay is killed for lack of memory | CPU from 4 sessions on; memory from about 512 |
+| `idle` | 2,000 sessions held, 181 MB RSS | Killed for lack of memory between 2,000 and 4,000 | Memory: about 85 KB a session |
+| `open` | 1,200 new sessions a second, p99 261 ms | 1,600 a second completes only 1,297 a second | CPU |
+| `quic` | 1,000 routes set up at 18,500 a second; 50,000 packets a second (60 MB/s) with no loss | 100,000 sent a second delivers 65,600 (34% lost) | CPU |
+
+- **Memory sets the session counts.** A session keeps two 32 KiB copy buffers for its whole life, even idle, so a 512 MB VM holds about 2,000 sessions, not the relay's cap of 4,096. With `GOMEMLIMIT=250MiB` it held 2,500 idle sessions and was killed at 3,000. Under throughput, the limit made no difference.
+- **The network allowance sets bursts.** The `throughput` steps exceeded the VM's inbound bandwidth allowance: `ethtool -S` counted `bw_in_allowance_exceeded`. Until the allowance recovered, the next test's handshakes were slow and some failed. Run `throughput` last, or rest the VM after it.
+- **The UDP buffers set the first flights.** Before 98d5b04, the relay kept Linux's default 208 KiB buffer. A burst of 1,000 first flights overflowed it, and only 79 of the 1,000 routes opened.
+
 ## Run the benchmarks
 
 ```sh
