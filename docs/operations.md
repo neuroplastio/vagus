@@ -2,151 +2,172 @@
 group: Reference
 order: 10
 nav: Operations
-description: Deployment topology, Docker Compose, DNS, certificates, CLI flags, framing modes, supervision, and limits
+description: Runtime reference for vagus relay and vagus connect, including binary and systemd installs, CLI flags, limits, memory tuning, failover, and recovery
 ---
 
 # Operations
 
-Reference for operating `vagus relay` and `vagus connect`: topology, containers, DNS, certificates, CLI flags, framing modes, supervision, and resource limits. For a step-by-step server deployment, see [Self-hosting](self-hosting.md).
+Deployment and runtime reference for `vagus relay` and `vagus connect`. For a Docker Compose setup on a public Linux server, see [Self-hosting](self-hosting.md). For an AWS Lightsail walkthrough, see [AWS Lightsail](aws-lightsail.md).
 
-## Deployment topology
+## Ports and boundaries
 
-Run `vagus relay` on a host with a public IP address and two reachable UDP ports. Run `vagus connect` on each service host alongside the QUIC service.
+Run `vagus relay` on a public host with reachable UDP and HTTPS ports. Run `vagus connect` beside each private QUIC service behind NAT; the service host needs outbound UDP only.
 
-```mermaid
-flowchart TB
-    subgraph Internet["Public network"]
-        clients["QUIC / HTTP/3 / WebTransport clients<br/>resolve *.relay.example.com"]
-    end
+| Listener | Port / Proto | Exposure | Purpose |
+| --- | --- | --- | --- |
+| Relay `-public` | UDP `443` | Public | Client QUIC v1/v2, HTTP/3, and WebTransport traffic (`*.relay.example.com`) |
+| Relay `-control` | UDP `19451` | Connectors (firewall on private relays) | Outbound `vagus/1` control tunnel from `vagus connect` (`control.relay.example.com`) |
+| Relay `-https` | TCP `443` | Public | Route statements (`/v1/statements/<id>`), WebSocket fallback, admission, and native handoff |
+| Service `-backend` | Local UDP (e.g. `127.0.0.1:4443`) | Loopback / private net | Target QUIC service; one connected local UDP socket per client route |
 
-    subgraph RelayHost["Public relay host"]
-        relay["vagus relay<br/>-public 0.0.0.0:443<br/>-control 0.0.0.0:19451<br/>-domain relay.example.com"]
-    end
+See [Security and threat model](security.md#trust-boundaries-and-tls-separation) for the trust-boundary diagram and key roles, and [Self-hosting](self-hosting.md#1-dns) for DNS and certificate setup.
 
-    subgraph PrivateNet["Private / NATed host"]
-        conn["vagus connect<br/>-relay control.relay.example.com:19451<br/>-backend 127.0.0.1:4443"]
-        svc["QUIC service<br/>127.0.0.1:4443<br/>(holds leaf TLS key)"]
-    end
+## Kernel UDP buffers
 
-    clients -- "UDP :443" --> relay
-    conn -- "Outbound UDP :19451<br/>(control TLS 1.3)" --> relay
-    conn -- "Loopback UDP :4443<br/>(1 socket per client)" --> svc
-```
-
-## Docker Compose
-
-Each release publishes `ghcr.io/neuroplastio/vagus` for Linux `amd64` and `arm64` with build provenance attestations. The image contains a static binary in a distroless base running as UID/GID `65532`. Verify an image's provenance with the GitHub CLI:
+`vagus relay` requests 7 MiB socket buffers on its public and control UDP sockets, which Linux clamps to `net.core.rmem_max` and `net.core.wmem_max` (often 208 KiB by default). Under bursts of incoming QUIC Initial packets, a small cap causes kernel drops visible as `RcvbufErrors` in `/proc/net/snmp`. Raise both caps on Linux:
 
 ```sh
-gh attestation verify oci://ghcr.io/neuroplastio/vagus:latest --repo neuroplastio/vagus
+sudo sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000
 ```
 
-The [Compose example](../examples/compose/docker-compose.yaml) runs the relay service by default. Run it from `examples/compose`:
+Persist those lines in `/etc/sysctl.d/99-vagus.conf`.
+
+`-domain` must be a DNS suffix with no port, spaces, colons, slashes, or `*`. Trailing dots are stripped and matching is case-insensitive.
+
+## Binary and systemd
+
+Signed binaries for Linux and macOS (`amd64` and `arm64`) are published on `pkg.neuroplast.io` and verified against the release key pinned in `.github/workflows/release.yml`:
 
 ```sh
-export RELAY_DOMAIN=relay.example.com
-export CONTROL_CERT=/absolute/path/to/control-fullchain.pem
-export CONTROL_KEY=/absolute/path/to/control.key
-docker compose up -d relay
+curl -fsSO https://pkg.neuroplast.io/engram/install.sh
+ENGRAM_PROJECT=vagus \
+ENGRAM_SIGNERS='release@neuroplast.io namespaces="engram" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDCsEZcn1tiubvKQzEVs5pJ4QVXoFmSDtO+k6SdetUdf' \
+  sh install.sh vagus ./bin
+sudo install -m 0755 ./bin/vagus /usr/local/bin/vagus
 ```
 
-Compose pulls the published image. Set `VAGUS_IMAGE` to pin a version, or run `docker compose build` to build locally from the [Dockerfile](../Dockerfile).
+Or build from source with Go 1.27 (`go build -o vagus ./cmd/vagus`).
 
-Issue the relay certificate for the hostname connectors dial. Grant container UID `65532` read access to each mounted key file (accounting for user namespace remapping on rootless container engines) and mount individual files read-only. For local testing, `vagus bootstrap` generates a localhost certificate.
+### Relay unit
 
-The Compose file maps host UDP `443` to container UDP `19452` for clients and host UDP `19451` to container UDP `19451` for connectors. Override `PUBLIC_PORT` and `CONTROL_PORT` as needed. Host TCP `443` maps to container TCP `19453`, the HTTPS listener that serves route statements. Set `ADMISSION_ORIGINS` to enable [browser admission](admission.md) on that listener.
+Requires systemd 250+ for `LoadCredential`. Create `/etc/systemd/system/vagus-relay.service` and set `GOMEMLIMIT` to the RAM available to the relay process:
 
-The connector writes the service's pinned leaf certificate and key into the `leaves` volume. Mount that volume read-only in the service container, run the service in group `65532`, and serve `cert.pem` and `key.pem` from it. A relay behind NAT requires port forwarding and wildcard DNS. A connector requires outbound UDP only.
+```ini
+[Unit]
+Description=vagus relay
+After=network-online.target
+Wants=network-online.target
 
-To run the connector container on a service host, place it on the same Compose network as the service or set `BACKEND_ADDRESS` to a routable UDP address where the service listens. The Compose example verifies the relay certificate against the container's system trust store. For a private CA, mount the CA PEM file and add `-ca=/path/to/ca.pem` to the connector command. Start only the connector service with:
+[Service]
+Environment=GOMEMLIMIT=160MiB
+ExecStart=/usr/local/bin/vagus relay \
+  -public 0.0.0.0:443 \
+  -control 0.0.0.0:19451 \
+  -https 0.0.0.0:443 \
+  -domain relay.example.com \
+  -cert %d/control.pem \
+  -key %d/control.key
+LoadCredential=control.pem:/etc/letsencrypt/live/control.relay.example.com/fullchain.pem
+LoadCredential=control.key:/etc/letsencrypt/live/control.relay.example.com/privkey.pem
+DynamicUser=yes
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Restart=on-failure
+RestartSec=2s
 
-```sh
-export CONTROL_ADDRESS=control.relay.example.com:19451
-export BACKEND_ADDRESS=app:4443
-export ENDPOINT_KEY=/absolute/path/to/endpoint.pem
-docker compose up -d connector
+[Install]
+WantedBy=multi-user.target
 ```
 
-The relay container mounts only the relay certificate and key. Application TLS leaf keys remain on the service host.
+With certbot, add a deploy hook at `/etc/letsencrypt/renewal-hooks/deploy/vagus-relay` running `systemctl try-restart vagus-relay.service`.
 
-[Browser admission](admission.md) adds origin checks, single-use ticket hostnames, source rate limits, and optional Cloudflare Turnstile verification.
+### Connector unit
 
-## DNS and network requirements
+Create `/etc/vagus/endpoint.pem` with `sudo vagus keygen -out /etc/vagus/endpoint.pem`, create the `vagus` system user, add your service user to the `vagus` group (`sudo usermod -aG vagus your-service-user`), and install `/etc/systemd/system/vagus-connect.service`:
 
-1. **Control hostname (`A` / `AAAA`):** Point a dedicated DNS record (such as `control.relay.example.com`) to the relay host and issue the relay certificate (`-cert`, `-key`) for that hostname.
-2. **Wildcard routing domain (`A` / `AAAA`):** Point `*.<domain>` (such as `*.relay.example.com`) to the same relay host. Clients dial `<route-id>.relay.example.com`.
-3. **Firewall rules:**
-   - Allow inbound UDP to `-public` (for example `443` for HTTP/3 and WebTransport clients).
-   - Allow inbound UDP to `-control` from hosts running `vagus connect`.
-   - Service hosts need no open inbound ports because `vagus connect` initiates an outbound QUIC control link to `-relay`.
-4. **UDP buffers:** `vagus relay` asks for 7 MiB kernel buffers on its UDP sockets, but Linux caps them at `net.core.rmem_max` and `net.core.wmem_max`. With a smaller cap (Linux's own default is 208 KiB; some images set a few MiB), a burst of clients' first flights overflows it before the relay reads them: the drops show as `RcvbufErrors` in `/proc/net/snmp`. To give the relay the whole buffer, raise both caps, for example with `sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000` and the same lines in `/etc/sysctl.d/`.
-5. **Domain formatting:** `-domain` must be a DNS suffix without a port, spaces, colons, slashes, or `*`. Trailing dots are stripped and suffix matching is case-insensitive.
+```ini
+[Unit]
+Description=vagus connector
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
 
-## Certificates and identity keys
+[Service]
+ExecStart=/usr/local/bin/vagus connect \
+  -relay control.relay.example.com:19451 \
+  -identity %d/endpoint.pem \
+  -backend 127.0.0.1:4443 \
+  -leaf-dir ${STATE_DIRECTORY}
+LoadCredential=endpoint.pem:/etc/vagus/endpoint.pem
+User=vagus
+Group=vagus
+StateDirectory=vagus
+StateDirectoryMode=0750
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+Restart=always
+RestartSec=2s
+# Stop if another connector with the same identity key took over the route.
+RestartPreventExitStatus=3
 
-Keep the relay certificate, identity key, and service leaf certificates separate. See [Security and threat model](security.md) for the full trust model.
+[Install]
+WantedBy=multi-user.target
+```
 
-- **Relay certificate (`-cert`, `-key`):** Authenticates `vagus relay` to `vagus connect` over control TLS 1.3 (`ALPN: vagus/1`) and serves the relay's HTTPS listener when enabled. Use a publicly trusted certificate for `control.relay.example.com` so connectors verify it with system roots, or use a private CA and pass its PEM file to connectors via `-ca`. Restart `vagus relay` after renewing the certificate.
-- **Identity key (`-identity`):** An Ed25519 private key in PKCS#8 `PRIVATE KEY` PEM format created with `vagus keygen -out /path/to/endpoint.pem` (mode `0600`). Back up this file to preserve `<route-id>.<domain>`, since the route ID is derived directly from its public key. Anyone holding this key can claim the route ID and sign certificates clients accept.
-- **Service leaf certificates (`-leaf-dir`):** `vagus connect -leaf-dir DIR` maintains short-lived leaf certificates signed by the identity key and writes the active leaf to `DIR/cert.pem` and `DIR/key.pem` (mode `0640` for a service in the connector's group). Clients pin this leaf to the route ID (see [Certificate pinning](security.md#certificate-pinning)). `DIR/keyring.msgp` (mode `0600`) stores private keys for all retained leaves and requires the same protection as the identity key.
+The connector writes `cert.pem`, `key.pem` (`0640`), and `keyring.msgp` (`0600`) into `/var/lib/vagus`. Configure your service to serve `cert.pem` and `key.pem` and reload when `cert.pem` changes.
 
 ## CLI reference
 
-All subcommands accept `-h` for usage help and exit on `SIGINT` or `SIGTERM`. For `vagus handoff`, see [Native handoff](native-handoff.md).
+All subcommands accept `-h` and shut down cleanly on `SIGINT` or `SIGTERM`. For `vagus handoff`, see [Native handoff](native-handoff.md).
 
 ### `vagus relay`
-
-Runs the public QUIC v1/v2 SNI router and the connector control listener.
 
 | Flag | Default | Description |
 | --- | --- | --- |
 | `-public` | `127.0.0.1:19452` | Public client UDP listen address |
 | `-control` | `127.0.0.1:19451` | Connector control UDP listen address |
-| `-domain` | *(required)* | Routing DNS suffix without a port |
-| `-cert` | *(required)* | Relay TLS certificate PEM (used for `-control`, `-https`, and `-admission`) |
+| `-domain` | *(required)* | Routing DNS suffix (no port) |
+| `-cert` | *(required)* | Relay TLS certificate PEM (for `-control`, `-https`, and `-admission`) |
 | `-key` | *(required)* | Relay TLS private key PEM |
-| `-https` | *(disabled)* | HTTPS TCP listen address serving statements at `/v1/statements/<route-id>`, plus browser admission and native handoff when enabled |
-| `-native-handoff` | `false` | Enable [native handoff](native-handoff.md) on the HTTPS listener |
-| `-admission` | *(disabled)* | HTTPS TCP listen address for browser admission (requires `-allow-origins`; cannot be combined with `-https`) |
+| `-https` | *(disabled)* | HTTPS TCP listen address serving `/v1/statements/<route-id>`, plus admission, handoff, and WebSocket sessions when enabled |
+| `-native-handoff` | `false` | Enable [native handoff](native-handoff.md) on `-https` |
+| `-admission` | *(disabled)* | HTTPS TCP listen address for browser admission only (requires `-allow-origins`; mutually exclusive with `-https`) |
 | `-allow-origins` | *(disabled)* | Comma-separated exact page origins allowed to request admission tickets |
-| `-admission-rate` | `0` *(default 30)* | Admission attempts per minute per IPv4 address or IPv6 `/64` |
-| `-max-connectors` | `0` *(default 1024)* | Connectors attached at once |
-| `-max-routes` | `0` *(default 1024)* | Public QUIC clients' routes at once, across connectors |
-| `-max-sessions` | `0` *(default 4096)* | Browser sessions at once |
-| `-disable-per-source-limits` | `false` | Lift every per-source limit (attempts per minute, waiting tickets, statement reads, sessions, pending Initials) and keep the relay-wide ones, for a [load test](performance.md#measure-a-relay-vm) from a few machines. Requires `-https` or `-admission`. Never on a public relay |
-| `-turnstile-secret-file` | *(optional)* | Path to Cloudflare Turnstile secret file requiring challenge verification |
-| `-debug` | `false` | Log debug events: counts of Initials dropped for missing admission tickets (at most once per 10 seconds), failed connector admissions, and dropped return datagrams |
+| `-admission-rate` | `0` *(30)* | Admission attempts per minute per IPv4 address or IPv6 `/64` |
+| `-max-connectors` | `0` *(1,024)* | Maximum concurrent connectors |
+| `-max-routes` | `0` *(1,024)* | Maximum concurrent public QUIC client routes across all connectors |
+| `-max-sessions` | `0` *(4,096)* | Maximum concurrent browser WebSocket sessions |
+| `-disable-per-source-limits` | `false` | Lift per-IP/per-key rate and concurrency limits while keeping relay-wide caps; for [load testing](performance.md#load-testing-a-relay-vm) only (requires `-https` or `-admission`; never use on a public relay) |
+| `-turnstile-secret-file` | *(optional)* | Path to Cloudflare Turnstile secret file |
+| `-debug` | `false` | Log debug counts: Initials dropped for missing tickets (at most every 10s), failed connector admissions, and dropped return datagrams (no client IPs) |
 
-Setting `-allow-origins` makes routing ticket-only for every client. Any dial to `<route-id>.<domain>` without a ticket, including from native clients, is dropped silently and times out. See [Browser admission](admission.md).
+Setting `-allow-origins` makes routing ticket-only for every client; unticketed dials to `<route-id>.<domain>` are dropped silently. See [Browser admission](admission.md).
 
 ### `vagus connect`
 
-Dials the relay control port (15-second timeout), completes Ed25519 admission, writes `admitted <route-id>` to stderr, and forwards UDP traffic to a fixed local backend address until disconnected or signaled.
+Dials the relay control port (15-second timeout), completes Ed25519 admission, prints `admitted <route-id>` to stderr, and forwards UDP datagrams to `-backend`.
 
 | Flag | Default | Description |
 | --- | --- | --- |
 | `-relay` | *(required)* | Relay control `hostname:port` or `ip:port` |
 | `-identity` | *(required)* | Path to Ed25519 PKCS#8 PEM identity key |
-| `-backend` | *(required)* | Concrete local service UDP `host:port` (non-unspecified IP and non-zero port) |
-| `-ca` | *(system roots)* | Custom PEM root certificate replacing system roots for control TLS verification |
+| `-backend` | *(required)* | Concrete local service UDP `host:port` (non-unspecified IP, non-zero port) |
+| `-ca` | *(system roots)* | Custom PEM root certificate replacing system roots for control TLS |
 | `-mode` | `stream` | Control link framing mode: `stream` or `datagram` |
-| `-leaf-dir` | *(none: warns)* | Directory for pinned leaf certificates (`cert.pem`, `key.pem`, `keyring.msgp`), checked hourly for rotation, with statements published to the relay. Without it, clients cannot pin the route and must trust the relay operator |
+| `-leaf-dir` | *(none: warns)* | Directory for pinned leaf certificates (`cert.pem`, `key.pem`, `keyring.msgp`), checked hourly for rotation and published to the relay. Without it, clients cannot pin the route |
 
-### `vagus keygen`
+### `vagus keygen` and `vagus bootstrap`
 
-Generates a new Ed25519 PKCS#8 `PRIVATE KEY` PEM file (`0600`), refuses to overwrite an existing file, and prints the route ID to stdout.
-
-| Flag | Default | Description |
-| --- | --- | --- |
-| `-out` | *(required)* | Path for the new identity key PEM file |
-
-### `vagus bootstrap`
-
-Creates a new `0700` directory (failing if it already exists), generates `endpoint.pem` (`0600`) and a 7-day self-signed `control.key` (`0600`) and `control.pem` (`0644`) for `localhost`, `127.0.0.1`, and `::1`, and prints the route ID to stdout. For local development only.
-
-| Flag | Default | Description |
-| --- | --- | --- |
-| `-dir` | *(required)* | Path for the new credential directory (must not exist) |
+- `vagus keygen -out PATH` creates a new Ed25519 PKCS#8 PEM file (`0600`), refuses to overwrite an existing file, and prints the route ID to stdout.
+- `vagus bootstrap -dir DIR` creates a new `0700` directory (failing if it already exists) with `endpoint.pem` (`0600`) and a 7-day self-signed `control.key` (`0600`) and `control.pem` (`0644`, `CA:TRUE`) for `localhost`, `127.0.0.1`, and `::1`, and prints the route ID. For local development only.
 
 ## Framing modes
 
@@ -154,76 +175,87 @@ Select the control link framing mode on `vagus connect` with `-mode`:
 
 | Aspect | `-mode stream` (default) | `-mode datagram` |
 | --- | --- | --- |
-| Outer QUIC transport | Single bidirectional QUIC stream | Unreliable QUIC `DATAGRAM` frames |
-| Inner packet MTU | Segments records across outer packets; supports inner UDP payloads up to 65,531 bytes | Inner packet plus 4-byte return-route ID must fit within the outer connection's datagram capacity (fixed 1,452-byte outer UDP payload) |
+| Outer transport | Single bidirectional QUIC stream | Unreliable QUIC `DATAGRAM` frames |
+| Inner packet MTU | Segments across outer packets; supports inner UDP payloads up to 65,531 bytes | Inner packet + 4-byte return-route ID must fit inside the outer datagram capacity (fixed 1,452-byte outer UDP payload) |
 | Oversized packets | Forwarded reliably | Dropped with a one-time warning (`packet exceeds held datagram capacity`) |
-| Head-of-line behavior | Outer packet loss stalls the stream until retransmitted, coupling routes on the same connector | No cross-route head-of-line blocking; inner QUIC handles loss recovery |
-| Write stall behavior | 5-second write deadline closes the control link on stall | One QUIC `DATAGRAM` frame per forwarded packet |
+| Head-of-line blocking | Outer loss stalls the stream until retransmitted, affecting all routes on that connector | None across routes; inner QUIC handles recovery |
+| Write stalls | 5-second write deadline closes the control link on stall | One `DATAGRAM` frame per packet |
 
-Start with `-mode stream`. Switch to `-mode datagram` only after confirming that your service and clients cap inner QUIC datagram sizes below the control link's datagram payload capacity. Path MTU Discovery is disabled on the control link, which uses a fixed 1,452-byte initial and maximum UDP payload.
+Start with `-mode stream`. Switch to `-mode datagram` only if you have verified that your service and clients keep inner QUIC datagrams below the outer datagram payload cap (PMTUD is disabled on the control link at 1,452 bytes).
 
-## Supervision and lifecycle
+## Supervision, failover, and upgrades
 
-- **No built-in reconnect loop:** When the control link drops or hits a fatal write error, `vagus connect` exits non-zero and the relay removes the connector registration and all of its active client routes.
-- **External supervision:** Run `vagus relay` and `vagus connect` under systemd or another supervisor with automatic restarts. With a persistent `-identity` file, `vagus connect` reclaims the same `<route-id>.<domain>` hostname on reconnect.
-- **Newest connector wins per route ID:** When a connector proves possession of an identity key already held by an older control link, the relay moves the route to the new link and closes the older link with application error `4`. A restarted connector recovers immediately without waiting for its old link to time out. If the older `vagus connect` process is still running, it exits with status `3` (`another connector with this route's key took the route over`). Set `RestartPreventExitStatus=3` in systemd so two connectors with the same key do not repeatedly displace each other.
-- **Graceful shutdown:** `SIGINT` or `SIGTERM` cancels the root context, closes sockets, and closes active control links with `"relay stopped"`.
+`vagus connect` has no built-in reconnect loop. On control-link loss or fatal write error it exits non-zero, and the relay removes its registration and active routes. Run both processes under Docker Compose (`restart: unless-stopped`), systemd, or another supervisor.
 
-### systemd units
+If a new connector proves possession of an identity key already registered on the relay, the relay reassigns the route to the new link and closes the old link with application error `4`. Restarted connectors recover immediately without waiting for timeouts. If the displaced `vagus connect` process is still running, it exits with status `3` (`another connector with this route's key took the route over`). Set `RestartPreventExitStatus=3` in systemd so two connectors sharing one key do not repeatedly displace each other.
 
-See [5. Run the relay](self-hosting.md#5-run-the-relay) for hardened systemd units for both `vagus relay` and `vagus connect`.
+Each relay instance needs its own domain, DNS records, and non-wildcard certificate. Do not load-balance multiple relays behind one hostname: routes, tickets, statements, and handoff invitations exist only in process memory, so splitting traffic across instances breaks them. For failover, run a second relay under a separate domain (such as `relay-b.example.com`) and attach a second connector with the same identity key. Both relays serve the same route ID and pin, and clients can fail over between domains. Relays do not mesh.
 
-## Limits and routing constraints
+Before 1.0, minor versions may change the wire protocol, so upgrade the relay and connectors together. On `SIGINT` or `SIGTERM`, both commands cancel the root context, close sockets, and close active control links with `"relay stopped"`.
 
-### Resource limits
+## Incident recovery
 
-`-max-connectors`, `-max-routes` and `-max-sessions` set three of these limits (`relay.Limits` in Go); the rest are compiled into `pkg/connector/protocol` and `pkg/relay`. Size the three from the relay's memory, as [Memory and capacity](#memory-and-capacity) shows.
+### Lost relay host
 
-| Limit | Value | Behavior when exceeded |
+The relay stores no irreplaceable state. Provision a replacement host, point DNS (or reassign a static IP) to it, and restore any Turnstile secret from your secret store. Connectors reconnect automatically with their existing identity keys, reclaim the same route IDs, and republish their statements. Active relayed sessions drop during the outage and pending native handoff invitations must be reissued; direct peer-to-peer connections outside the relay continue unaffected.
+
+### Leaked relay credentials
+
+A relay host stores its TLS key and certificate, its ACME account key (`/etc/letsencrypt`), and any Turnstile secret, never connector identity keys, leaf keys, or application data. See [Threat 8](security.md#8-leaked-relay-credentials) for impact analysis.
+
+To recover:
+
+1. Revoke and reissue the relay certificate with a fresh key (`certbot revoke` then `certbot certonly`).
+2. Deactivate the compromised ACME account (`certbot unregister`), register a new one, and update your CAA `accounturi`.
+3. Rotate the Turnstile secret in Cloudflare and update the relay's secret file.
+4. Restart the relay. Connectors and clients need no changes.
+
+## Built-in limits
+
+`-max-connectors`, `-max-routes`, and `-max-sessions` configure the three relay-wide limits (`relay.Limits` in Go); the remaining constants are compiled into `pkg/connector/protocol` and `pkg/relay`.
+
+| Limit | Default / Value | Behavior when exceeded |
 | --- | --- | --- |
-| Registered connectors | `1,024`, or `-max-connectors` | Additional connector admissions are rejected (`ErrRelayFull`, application error `3`) until a slot opens |
-| Active client routes, relay-wide | `1,024`, or `-max-routes` | New clients' Initials are dropped until routes expire |
-| Active client routes, per connector (`MaxRoutes`) | `1,024` | New per-client sockets on `connect` are dropped until routes expire, so `-max-routes` above 1,024 helps only with several connectors |
-| Idle route lifetime (`RouteLifetime`) | `2 minutes` | Idle routes are evicted (relay sweeps every 250 ms; `connect` closes idle backend sockets via read deadlines) |
-| Pending Initial handshakes | `128` total (`4` per IPv4 address or IPv6 `/64`), `3 seconds` TTL | Additional incomplete multi-packet Initial flights are dropped until slots free or expire |
-| Multi-packet Initial flight | `8` packets, `16 KiB` CRYPTO data | Oversized, conflicting-overlap, or malformed Initial flights are discarded |
-| Per-connector outbound queue | `128` packets | Excess packets are dropped instead of blocking the public UDP reader for other connectors; inner QUIC recovers from loss |
-| Control admission timeout | `10 seconds` | Unauthenticated control connections are closed |
-| Control link keepalive | `10 seconds` | Maintains NAT bindings and detects dead peers |
-| Browser sessions (WebSocket) | `4,096` in all (or `-max-sessions`), `16` per IPv4 address or IPv6 `/64`, `256` per connector, `60` attempts a minute per IPv4 address or IPv6 `/64`; messages up to `128 KiB`; `2 minutes` with nothing carried either way | The upgrade is refused with `429` (attempts beyond the rate get `Retry-After: 60`); a larger message closes the WebSocket with status `1009`; an idle session is closed (each end of a live one writes at least every 30 seconds) |
-| Sessions waiting in an embedded connector | `16` handshaken, `16` handshaking (10-second deadline) | The session is closed with code `0x42`, or its stream refused |
-| Control link UDP payload size | `1,452 bytes` (PMTUD disabled) | Fixed outer packet size for predictable datagram capacity (requires path MTU at least 1,500 bytes on IPv6 or 1,480 bytes on IPv4) |
+| Registered connectors | `1,024` (`-max-connectors`) | New admissions rejected with `ErrRelayFull` (application error `3`) |
+| Active QUIC routes, relay-wide | `1,024` (`-max-routes`) | New client Initials dropped until routes expire |
+| Active QUIC routes, per connector | `1,024` (`MaxRoutes`) | New per-client backend sockets dropped until routes expire (raising `-max-routes` above 1,024 helps only with multiple connectors) |
+| Idle route timeout | `2 minutes` (`RouteLifetime`) | Idle routes evicted (relay sweeps every 250 ms; connector closes idle backend sockets via read deadlines) |
+| Pending Initial handshakes | `128` total (`4` per IPv4 or IPv6 `/64`), `3s` TTL | Excess incomplete multi-packet Initial flights dropped |
+| Multi-packet Initial flight | `8` packets, `16 KiB` CRYPTO data | Oversized, conflicting-overlap, or malformed flights discarded |
+| Per-connector outbound queue | `128` packets | Excess packets dropped so one slow connector does not stall others |
+| Control admission timeout | `10 seconds` | Unauthenticated control links closed |
+| Control link keepalive | `10 seconds` | Maintains NAT mappings and detects dead peers |
+| Browser WebSocket sessions | `4,096` total (`-max-sessions`), `16` per IPv4 or IPv6 `/64`, `256` per connector, `60` attempts/min per source, `128 KiB` max message, `2 min` idle timeout | Excess upgrades get HTTP `429` (`Retry-After: 60` on rate limit); oversized messages close with status `1009`; idle sessions close (live peers ping every 30s) |
+| Embedded connector session queue | `16` handshaken, `16` handshaking (`10s` deadline) | Session closed with code `0x42` or stream refused |
+| Control link UDP payload | `1,452 bytes` (PMTUD disabled) | Fixed outer packet size (requires path MTU ≥ 1,500 on IPv6 or ≥ 1,480 on IPv4) |
 
-### Memory and capacity
+## Memory and capacity
 
-Memory, not the limits above, usually sets what a small relay holds. Set `GOMEMLIMIT` in the relay's environment to the memory it can really have, after the VM's other services, not to the VM's size. With it set, `vagus relay` watches what it can't free by collecting garbage, its live heap and goroutine stacks, once a second:
+On small VMs, RAM usually runs out before the numeric caps above. Set `GOMEMLIMIT` in the relay's environment to the memory budget available to the relay process (after subtracting OS and other services, not the VM's total RAM).
 
-- At 80% of `GOMEMLIMIT` the relay is overloaded. It logs `relay overloaded` at `WARN`, and refuses new work: a connector gets `ErrRelayFull` (`relay overloaded`), a client's Initial is dropped, a ticket or session request gets `503` with `Retry-After: 60`. What it holds carries on, and a refused ticket isn't spent.
-- Below 70% it logs `relay no longer overloaded` and takes new work again.
-- Without `GOMEMLIMIT` it logs a warning at start and never refuses work for memory, so the kernel may kill it instead.
+When `GOMEMLIMIT` is set, `vagus relay` checks its live heap plus goroutine stacks (`memory_bytes`) once a second. At 80% of `GOMEMLIMIT`, it logs `relay overloaded` (`WARN`) and rejects new work: new connectors get `ErrRelayFull`, new QUIC Initials are dropped, and new ticket or WebSocket requests get HTTP `503` with `Retry-After: 60`. Existing connections continue uninterrupted, and refused tickets are not consumed. Once usage falls below 70%, it logs `relay no longer overloaded` and resumes accepting new work. Without `GOMEMLIMIT`, the relay logs a startup warning and disables overload shedding, leaving the kernel OOM killer as the only stop.
 
-The refusals are a backstop. To plan, set `-max-sessions` so that the sessions you expect fit below the 80% line, from what a session costs:
+Use the overload threshold as a backstop and size `-max-sessions` to stay below 80%:
 
-```
+```text
 -max-sessions = (0.8 × GOMEMLIMIT − baseline) / cost per session
 ```
 
-Measured on 2026-12-03, on one relay with 20 connectors: a baseline of about 15 MB, about 45 KB for each idle session and about 65 KB for each session carrying data as fast as it can. On a 512 MB VM with `GOMEMLIMIT=160MiB`, that is (0.8 × 168 MB − 15 MB) / 45 KB, about 2,600 idle sessions. These are the relay's `memory_bytes`, not its resident memory, which runs higher: the garbage collector lets the heap grow toward `GOMEMLIMIT` before it collects.
+On a relay with 20 connectors, measured `memory_bytes` is roughly 15 MB baseline, ~45 KB per idle WebSocket session, and ~65 KB per active full-speed session. On a 512 MB VM with `GOMEMLIMIT=160MiB`, `(0.8 × 168 MB − 15 MB) / 45 KB` works out to about 2,600 idle sessions before overload shedding engages (without shedding, the same VM reached ~3,000 idle sessions at ~153 MB RSS; see [Performance](performance.md#example-results-2-vcpu-512-mb-vm)).
 
-Once a minute the relay logs `relay load` at `INFO`: `connectors`, `routes` and `sessions` held, what it refused since the last line (`refused_connectors`, `refused_routes`, `refused_sessions` at their limits; `refused_tickets`, a full ticket table; `refused_connector_sessions`, a connector carrying its 256; `refused_source`, a source past its own limits; `refused_overloaded`), whether it is `overloaded`, and `memory_bytes` against `memory_limit_bytes`. Read a relay's own baseline and cost per session from these lines.
+Once a minute, `vagus relay` logs a `relay load` line (`INFO`) with current counts (`connectors`, `routes`, `sessions`), refusals since the previous minute (`refused_connectors`, `refused_routes`, `refused_sessions`, `refused_tickets`, `refused_connector_sessions`, `refused_source`, `refused_overloaded`), `overloaded` status, and `memory_bytes` vs `memory_limit_bytes`. Read your relay's actual baseline and per-session cost from these lines.
 
-### Routing constraints
+## Routing constraints
 
-Because the relay maps return paths by client UDP `IP:port` and routes from the QUIC Initial `ClientHello`:
+Because return paths are keyed by client UDP `IP:port` and initial routing reads the QUIC `ClientHello` SNI:
 
-- **No QUIC connection migration:** If a client's source IP or UDP port changes mid-connection (such as Wi-Fi to cellular handoff or NAT rebinding), packets from the new address do not match the existing route.
-- **No shared client source tuple across services:** One client UDP socket (`IP:port`) cannot simultaneously communicate with two `<route-id>.<domain>` services through the same relay.
-- **No Encrypted ClientHello (ECH):** The relay requires a plaintext SNI extension in the Initial `ClientHello`.
-- **Supported QUIC versions:** New routes start with a QUIC v1 or v2 Initial. After route binding, the relay forwards datagrams without inspecting the version.
+- QUIC connection migration is unsupported. If a client's IP or UDP port changes mid-connection (such as Wi-Fi to cellular or NAT rebinding), packets from the new address will not match the existing route.
+- One client UDP socket (`IP:port`) cannot talk to two `<route-id>.<domain>` services through the same relay at once.
+- Encrypted ClientHello (ECH) is unsupported because the relay requires a plaintext SNI extension in the Initial `ClientHello`.
+- New routes must start with a QUIC v1 or v2 Initial. Once bound, subsequent datagrams are forwarded without checking the version.
 
-### Logging
+## Logging
 
-- `vagus connect` writes `admitted <route-id>` to stderr upon admission and writes fatal errors to stderr on exit.
-- Both `vagus relay` and `vagus connect` log through Go's `log/slog`:
-  - The relay logs nothing about clients by default: its once-a-minute `relay load` line and its `relay overloaded` lines carry counts and bytes, never addresses ([Memory and capacity](#memory-and-capacity)). With `-debug`, it logs at `DEBUG` a count of Initials dropped for want of an admission ticket (at most every 10 seconds), failed connector admissions (`admission failed`) and return datagrams it couldn't send (`drop return datagram`), without addresses.
-  - The connector logs oversized packets in `datagram` mode as a one-time `WARN` per control link (`packet exceeds held datagram capacity`).
+`vagus connect` prints `admitted <route-id>` on admission and fatal errors to stderr on exit, and logs a one-time `WARN` per control link (`packet exceeds held datagram capacity`) if a packet is too large in `datagram` mode.
+
+`vagus relay` logs via `log/slog` and never logs client IP addresses. By default it emits only the periodic `relay load` line and overload transitions. `-debug` adds aggregate counts of Initials dropped for missing tickets (at most every 10s), failed connector admissions (`admission failed`), and undeliverable return datagrams (`drop return datagram`).

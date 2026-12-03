@@ -1,77 +1,75 @@
-# Chat: vagus from end to end
+# Chat example
 
-A chat room that browsers reach through a relay. One Go program is the
-service: it embeds the connector, serves WebTransport behind it, and serves
-the page. The page dials the room through the relay with the
-[browser client](../../docs/browser.md). Open it in two tabs and talk.
+A browser chat room behind a vagus relay. One Go binary embeds `pkg/connector`, serves WebTransport with leaf certificates rotated by `pkg/pin/pintls`, and serves the HTML page. The page connects through the relay with the [browser client](../../docs/browser.md) and pins the room's leaf certificate against its route ID; the Go server checks the `Origin` header on incoming WebTransport upgrades. Open the page in two tabs and talk.
 
-What it shows:
+## Run locally
 
-- **The connector inside a service.** `connector.Dial` and `ForwardUDP` in a
-  few lines, with no sidecar.
-- **TLS pinned to the name.** The room's leaves come from a keyring its
-  route key signs (`pkg/pin/pintls`). It publishes their statement to the
-  relay and puts it in the page's config; the page checks it against the
-  route ID and pins the leaf. The relay forwards the session without being
-  able to read it or answer in the room's place.
-- **The service decides who may use it.** The relay forwards any client that
-  knows the name. The room accepts only sessions whose Origin is its own page.
-
-## Run it
-
-You need Go 1.27 and Chromium (or another browser with WebTransport). From
-the repository root:
+Requires Docker and a WebTransport-capable browser such as Chromium. From the repository root, generate local credentials and start a relay container:
 
 ```sh
-go build -o vagus ./cmd/vagus
-state="$(mktemp -d)/vagus"
-./vagus bootstrap -dir "$state"
-./vagus relay -public 127.0.0.1:19452 -control 127.0.0.1:19451 \
-  -domain relay.test -cert "$state/control.pem" -key "$state/control.key" &
+state="$(mktemp -d)"
+docker run --rm --user "$(id -u):$(id -g)" \
+  -v "$state:/state" \
+  ghcr.io/neuroplastio/vagus bootstrap -dir /state/local
+
+docker run -d --name vagus-relay --user "$(id -u):$(id -g)" \
+  -p 127.0.0.1:19452:19452/udp \
+  -p 127.0.0.1:19451:19451/udp \
+  -v "$state/local:/state:ro" \
+  ghcr.io/neuroplastio/vagus relay \
+    -public :19452 -control :19451 \
+    -domain relay.test \
+    -cert /state/control.pem -key /state/control.key
 ```
 
-In another terminal, start the room. It claims its name on the relay with the
-identity `bootstrap` made:
+In a second terminal from the repository root, start the chat room with the identity key created by `bootstrap` (`--network host` binds `localhost:8080` directly so the browser's `Origin` header matches; on macOS, enable host networking in Docker Desktop or run `go run .` directly with Go 1.27):
 
 ```sh
-cd examples/chat
-go run . -identity "$state/endpoint.pem" -ca "$state/control.pem"
+docker run --rm --network host \
+  -v "$PWD:/src:ro" \
+  -v "$state/local:/state:ro" \
+  -w /src/examples/chat \
+  golang:1.27 go run . -identity /state/endpoint.pem -ca /state/control.pem
 ```
 
-It prints `admitted` with its name, then the page's address. Open the page in
-a browser that resolves `*.relay.test` to loopback:
+It prints `admitted` along with its hostname and the local page URL. Open the page in Chromium with `*.relay.test` mapped to loopback:
 
 ```sh
 chromium --host-resolver-rules="MAP *.relay.test 127.0.0.1" http://localhost:8080
 ```
 
-Open a second tab at the same address, and the two can talk. Each tab is its
-own client and its own route through the relay; the room's log shows each
-join arriving from the connector's local socket for that route.
-
-## Against a real relay
-
-With a relay of your own ([Self-hosting](../../docs/self-hosting.md)), give
-the room its identity and the relay's address and domain, and leave out `-ca`
-when the relay has a public certificate:
+Open a second tab at `http://localhost:8080` to chat between tabs. When done, press Ctrl-C in the chat terminal and remove the relay container and temp directory:
 
 ```sh
-go run . -identity endpoint.pem -relay control.relay.example.com:19451 \
-  -domain relay.example.com -public-port 443
+docker rm -f vagus-relay
+rm -rf -- "$state"
 ```
 
-Any browser then reaches the room at its name, with no resolver rules. The
-page itself is served on `localhost:8080`: put it wherever your site lives,
-and change `-http` to the origin it is served from, since the room checks it.
+## Against a public relay
+
+With a deployed relay ([Self-hosting](../../docs/self-hosting.md)), pass your identity key, relay address, and domain (omit `-ca` when the relay has a publicly trusted certificate):
+
+```sh
+docker run --rm --network host \
+  -v "$PWD:/src:ro" \
+  -v "$PWD/endpoint.pem:/keys/endpoint.pem:ro" \
+  -w /src/examples/chat \
+  golang:1.27 go run . \
+    -identity /keys/endpoint.pem \
+    -relay control.relay.example.com:19451 \
+    -domain relay.example.com -public-port 443
+```
+
+To host the HTML page on another origin, change `-http` so the room's `Origin` check matches it.
 
 ## Flags
 
-| Flag | Default | Meaning |
+| Flag | Default | Description |
 | --- | --- | --- |
-| `-identity` | (required) | The endpoint's Ed25519 key, from `vagus keygen` or `vagus bootstrap` |
-| `-relay` | `localhost:19451` | The relay's control address |
-| `-ca` | system roots | The relay's CA certificate, for a relay without a public certificate |
-| `-domain` | `relay.test` | The relay's routing domain |
-| `-public-port` | `19452` | The relay's public UDP port, as browsers dial it |
-| `-http` | `localhost:8080` | Where the page is served, and the one origin the room admits |
-| `-client` | `../../pkg/browser/web/client.mjs` | The browser client module the page imports |
+| `-identity` | *(required)* | Ed25519 identity key from `vagus keygen` or `vagus bootstrap` |
+| `-relay` | `localhost:19451` | Relay control address |
+| `-ca` | *(system roots)* | Custom CA PEM for a relay without a public certificate |
+| `-domain` | `relay.test` | Relay routing domain |
+| `-public-port` | `19452` | Relay public UDP port |
+| `-http` | `localhost:8080` | HTTP listen address and allowed page origin |
+| `-client` | `../../pkg/browser/web/client.mjs` | Path to the browser client ES module |

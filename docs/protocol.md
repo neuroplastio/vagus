@@ -2,53 +2,51 @@
 group: Reference
 order: 20
 nav: Protocol
-description: Wire specification for the vagus/1 control link, admission, statements, QUIC Initial SNI routing, and packet framing
+description: Wire specification for vagus/1 control links, statements, passes, clearances, SNI routing, framing, and WebSocket sessions
 ---
 
 # Protocol
 
-Wire specification for the `vagus/1` control link, QUIC Initial SNI routing, statements, and packet framing implemented in `pkg/connector/protocol`, `pkg/relay`, and `pkg/connector`. For trust boundaries and threat analysis, see [Security and threat model](security.md).
-
-For origin-restricted ticketed routing, see [Browser admission](admission.md).
+Wire specification for `vagus/1`, implemented in `pkg/connector/protocol`, `pkg/relay`, `pkg/connector`, `pkg/pin`, `pkg/noise`, and `pkg/session`. For trust boundaries and threat analysis, see [Security and threat model](security.md). For HTTPS ticket admission, see [Browser admission](admission.md).
 
 ## Identity key and route ID
 
-Each connector is identified by an Ed25519 key pair (stored as PKCS#8 `PRIVATE KEY` PEM with mode `0600` when created by `vagus keygen` or `vagus bootstrap`).
+Each connector has an Ed25519 key pair (PKCS#8 `PRIVATE KEY` PEM, mode `0600`, when created by `vagus keygen` or `vagus bootstrap`).
 
-The DNS route ID is deterministic:
+```text
+RouteID(pubKey) = lowercase(base32_no_padding(SHA-256(raw_32_byte_ed25519_public_key)))
+```
 
-`RouteID(pubKey) = lowercase(base32_no_padding(SHA-256(raw_32_byte_ed25519_public_key)))`
-
-- Uses RFC 4648 base32 without `=` padding, lowercased, yielding 52 DNS-safe characters.
-- Combines with the relay's `-domain` suffix to form `<route-id>.<domain>`.
-- Because the label derives directly from the public key, replacing a relay or restarting `vagus connect` with the same identity key preserves the exact hostname.
+RFC 4648 base32 without `=` padding yields 52 lowercase DNS-safe characters, combined with `-domain` as `<route-id>.<domain>`.
 
 ## Control link and admission (`vagus/1`)
 
-The connector dials the relay's control UDP address over QUIC with these parameters:
+The connector dials the relay's control UDP port over QUIC with:
 
-- TLS 1.3 (`MinVersion: tls.VersionTLS13`)
+- TLS 1.3 (`MinVersion: tls.VersionTLS13`, `CurvePreferences: [tls.SecP384r1MLKEM1024]`, exposed as `protocol.KeyExchange`)
 - ALPN `vagus/1`
 - `EnableDatagrams: true`
 - `InitialPacketSize: 1452`
 - `DisablePathMTUDiscovery: true`
 - `KeepAlivePeriod: 10s`
 
+Both `vagus relay` (on `-control`) and `vagus connect` (`connector.Dial`, `connector.Probe`) require hybrid P-384 + ML-KEM-1024 (`SecP384r1MLKEM1024`, IANA `0x11ED`); the relay rejects connectors offering only `X25519MLKEM768`. The relay's HTTPS listener (`-https`) and `vagus handoff serve` require `X25519MLKEM768`.
+
 ### Control messages
 
-Each control message is a MessagePack map keyed by field name. Messages follow one another directly on a stream without outer framing because each MessagePack value encodes its own length. Message type is determined by position on the stream. Unknown map fields are skipped.
+Control messages are MessagePack maps keyed by field name, written back-to-back on a stream without outer length framing. Message type is determined by position on the stream; unknown map fields are ignored.
 
 | Message | Sender | Fields |
 | --- | --- | --- |
-| `hello` | Connector | `mode`: `"stream"` or `"datagram"`; `key`: 32-byte Ed25519 public key (`bin`); `sessions`: whether the connector accepts browser sessions (`bool`) |
+| `hello` | Connector | `mode`: `"stream"` or `"datagram"`; `key`: 32-byte Ed25519 public key (`bin`); `sessions`: accepts browser WebSocket sessions (`bool`) |
 | `challenge` | Relay | `nonce`: 32 random bytes (`bin`) |
 | `proof` | Connector | `signature`: 64-byte Ed25519 signature (`bin`) |
 | `admitted` | Relay | Empty map `{}` |
 | `statement` | Connector | `statement`: signed statement, 1 to 4,096 bytes (`bin`) |
 | `stored` | Relay | Empty map `{}` |
-| `session` | Relay | `origin`: the page's `Origin` header, up to 256 bytes (`str`) |
+| `session` | Relay | `origin`: page `Origin` header, up to 256 bytes (`str`) |
 
-Admission runs on the first bidirectional stream opened by the connector under a 10-second deadline on both sides: `hello`, `challenge`, `proof`, `admitted`. Readers reject any byte field exceeding its limit before allocation, any map with more than 8 fields, and any string longer than 16 bytes (256 for `session`'s `origin`).
+Admission runs on the first bidirectional stream opened by the connector under a 10-second deadline on both ends (`hello`, `challenge`, `proof`, `admitted`). Readers enforce limits before allocating: at most 8 map fields, strings up to 16 bytes (256 bytes for `session.origin`), and per-field byte limits.
 
 ### Admission handshake
 
@@ -57,60 +55,57 @@ sequenceDiagram
     participant E as vagus connect
     participant R as vagus relay
 
-    E->>R: QUIC and TLS 1.3 handshake (ALPN vagus/1)
+    E->>R: QUIC and TLS 1.3 handshake (ALPN vagus/1, SecP384r1MLKEM1024)
     Note over E: Verifies relay cert (system roots or -ca)
-    E->>R: hello {mode, key}
+    E->>R: hello {mode, key, sessions}
     Note over R: Generates 32-byte random nonce
     R->>E: challenge {nonce}
     Note over E,R: Both derive 32-byte TLS exporter transcript bound to nonce and mode
     E->>R: proof {signature}
-    Note over R: Verifies signature, registers route (a newer link takes it over)
+    Note over R: Verifies signature, registers route (newest link wins)
     R->>E: admitted {}
     Note over E,R: Stream deadline cleared and packet forwarding begins
 ```
 
-Step-by-step exchange:
+Wire specifics:
 
-1. **`hello`:** Sends the requested framing mode and the connector's 32-byte Ed25519 public key. The relay rejects `datagram` unless the peer negotiated QUIC datagrams.
-2. **`challenge`:** Relay sends 32 random bytes from `crypto/rand`.
-3. **Channel binding (`ExportKeyingMaterial`):** Both sides derive a 32-byte transcript from the active TLS 1.3 session:
-   - Label: `"EXPORTER-vagus-admission-stream"` or `"EXPORTER-vagus-admission-datagram"`
-   - Context: the 32-byte `nonce`
-   - Length: 32 bytes
-
-   Binding the signature to the TLS exporter prevents replay, cross-connection forwarding, and framing-mode tampering.
-4. **`proof`:** Connector signs the 32-byte transcript with pure Ed25519 (`crypto.Hash(0)`).
-5. **`admitted`:** Relay verifies the signature, derives `RouteID(key)`, and registers the connector. If an older control link holds that route ID, the relay moves the route to the new link and closes the older link with application error `4` (the newest link wins; application error `2` is retired). If the relay is at its connector limit (`1,024`), it closes the new link with application error `3`. `connector.Dial` returns `ErrRelayFull` for error `3`, and `Conn.Err` returns `ErrReplaced` on a link closed with error `4`.
+- The relay rejects `mode: "datagram"` unless QUIC datagrams were negotiated.
+- Channel binding uses TLS 1.3 `ExportKeyingMaterial` with label `"EXPORTER-vagus-admission-stream"` or `"EXPORTER-vagus-admission-datagram"`, context equal to the 32-byte `nonce`, and length 32. `proof` is a pure Ed25519 signature (`crypto.Hash(0)`) over that 32-byte transcript.
+- If an older control link is registered under `RouteID(key)`, the relay reassigns the route to the new link and closes the older link with application error `4` (`ErrReplaced`). If the relay is at its connector limit or overloaded, it closes the new link with application error `3` (`ErrRelayFull`).
+- When an admitted control link closes, the relay deletes the connector registration and tears down its active client routes.
 
 ### Statements
 
-An admitted connector publishes its route's statement (`pkg/pin`; see [Certificate pinning](security.md#certificate-pinning)). Each publication opens a new bidirectional stream, writes `statement`, and waits for `stored`. The relay verifies that the route's identity key signed the statement. If verification fails, the relay resets the stream with stream error `1` and `Publish` returns `ErrStatementRefused`. The relay keeps the latest valid statement until the control link closes and serves it at `GET /v1/statements/<route-id>` on its HTTPS listener.
+An admitted connector publishes its route statement (`pkg/pin`) by opening a new bidirectional stream, writing `statement`, and waiting for `stored`. If the route's identity key did not sign the statement, the relay resets the stream with stream error `1` (`ErrStatementRefused`). The relay serves the latest valid statement at `GET /v1/statements/<route-id>` while the control link stays up.
 
 A statement is a MessagePack map `{statement, signature}`:
 
-- `statement`: an encoded MessagePack map `{key, leaves, noise, data}` where `key` is the 32-byte Ed25519 public key, `leaves` is 1 to 4 maps `{sha256, not_before, not_after}` using MessagePack timestamps, `noise` is 0 to 4 maps `{key, not_before, not_after}` holding 32-byte X25519 static keys for `Noise_NK_25519_ChaChaPoly_SHA256` (`pkg/noise`), and `data` is up to 2,048 bytes of application data. A reader keeps a leaf or a Noise key only while it is valid and was issued for less than two weeks. A `pintls` keyring makes one Noise key per leaf, with the leaf's validity.
-- `signature`: the Ed25519 signature over `"vagus statement v1\x00"` concatenated with the `statement` bytes.
+- `statement`: raw bytes of an encoded MessagePack map `{key, leaves, noise, data}` containing `key` (32-byte Ed25519 public key), `leaves` (1 to 4 maps `{sha256, not_before, not_after}` with MessagePack timestamps), `noise` (0 to 4 maps `{key, not_before, not_after}` containing 32-byte X25519 static keys for `Noise_NKhfs_25519+MLKEM1024_ChaChaPoly_SHA256`), and `data` (optional application bytes, up to 2,048 bytes).
+- `signature`: Ed25519 signature over `"vagus statement v1\x00"` concatenated with the raw `statement` bytes.
 
-A reader decodes the envelope and the statement to find `key`, checks that its route ID is the one expected, then checks the signature over the `statement` bytes as they arrived, never over a re-encoding of them. It uses no other field until both checks pass.
+Verifiers check `RouteID(key)` against the expected route ID and verify `signature` over the exact received `statement` bytes (never a re-encoding) before trusting any field. Leaves and Noise keys are accepted only while valid and issued for less than 14 days. Shared Go and JS test vectors are in `pkg/pin/testdata/vectors.json`.
 
 ### Passes
 
-A pass is a MessagePack map `{pass, signature}`, at most 256 bytes:
+A pass is a MessagePack map `{pass, signature}` (at most 256 bytes):
 
-- `pass`: an encoded MessagePack map `{route, client, not_before, not_after}`: the route's 32-byte Ed25519 identity key, the client's 32-byte Ed25519 public key, and its validity as MessagePack timestamps.
-- `signature`: the identity key's Ed25519 signature over `"vagus pass v1\x00"` concatenated with the `pass` bytes.
+- `pass`: raw bytes of an encoded MessagePack map `{route, client, not_before, not_after}` with the route's 32-byte Ed25519 identity key, the client's 32-byte Ed25519 public key, and MessagePack validity timestamps.
+- `signature`: route identity key's Ed25519 signature over `"vagus pass v1\x00"` concatenated with the raw `pass` bytes.
 
-A request for a ticket with a pass is a `POST /v1/routes/<route-id>` with `Content-Type: application/vnd.vagus.admission+msgpack` and a body of at most 512 bytes, a MessagePack map `{pass, at, signature}`: the pass, the time as a MessagePack timestamp in whole milliseconds, and the client key's Ed25519 signature over `"vagus admission v1\x00"`, the lowercase host `<route-id>.<domain>`, a zero byte, and `at` as 8 big-endian bytes of Unix milliseconds. `pkg/pin/testdata/admissions.json` holds vectors that the Go and JavaScript clients share.
+A pass-authenticated ticket request is a `POST /v1/routes/<route-id>` with `Content-Type: application/vnd.vagus.admission+msgpack` (at most 512 bytes) containing a MessagePack map `{pass, at, signature}`: the pass bytes, the request timestamp (`at`, whole milliseconds), and the client key's Ed25519 signature over `"vagus admission v1\x00" || lowercase("<route-id>.<domain>") || 0x00 || uint64_be(unix_ms(at))`. Shared Go and JS test vectors are in `pkg/pin/testdata/admissions.json`.
 
 ### Clearances
 
-A clearance is a MessagePack map `{clearance, mac}`: `clearance` is an encoded MessagePack map `{client, not_before, not_after}` (the client's 32-byte Ed25519 public key and MessagePack timestamps), and `mac` is the HMAC-SHA256, under a key only the relay holds, of `"vagus clearance v1\x00"`, the page's origin, a zero byte, and the `clearance` bytes. A client sends it in a request's `pass` field; only the relay that made it can check it.
+A clearance is a MessagePack map `{clearance, mac}`:
+
+- `clearance`: raw bytes of an encoded MessagePack map `{client, not_before, not_after}` (32-byte Ed25519 client public key and MessagePack timestamps).
+- `mac`: HMAC-SHA256 under the relay's random in-memory key over `"vagus clearance v1\x00" || origin || 0x00 || clearance`.
+
+The client submits a clearance in the same `pass` field of a ticket request. Only the relay process that issued it can verify it.
 
 ### Round-trip probe
 
-`connector.Probe` measures one exchange without claiming a route. It opens a fresh connection, sends `hello` with a throwaway key, waits for `challenge`, and closes the connection.
-
-When an admitted control link closes, the relay deletes the connector registration and tears down all active client routes mapped to it.
+`connector.Probe` opens a control connection, sends `hello` with a throwaway key, waits for `challenge`, and closes the connection without claiming a route.
 
 ## Client SNI routing and data flow
 
@@ -136,75 +131,59 @@ sequenceDiagram
 
 ### QUIC Initial inspection
 
-When a datagram arrives on the relay's `-public` UDP socket from an unknown `IP:port`:
+When a datagram arrives on `-public` from an unknown `IP:port`:
 
-1. **Header filter:** Accepts datagrams of at least 1,200 bytes whose wire version and high header nibble identify a client Initial: `0x00000001 / 0xc0` for QUIC v1 and `0x6b3343cf / 0xd0` for QUIC v2.
-2. **Initial decryption:** Derives the client Initial secret from the destination connection ID and the version's public salt. Key, IV, and header-protection labels use prefix `quic ` for v1 and `quicv2 ` for v2. Both versions encrypt the Initial payload with AES-128-GCM ([RFC 9001 §5.2](https://www.rfc-editor.org/rfc/rfc9001.html#section-5.2), [RFC 9369 §3](https://www.rfc-editor.org/rfc/rfc9369.html#section-3)).
-3. **CRYPTO reassembly:** Walks `PADDING` (`0`), `PING` (`1`), and `CRYPTO` (`6`) frames into a 16 KiB reassembly buffer while buffering up to 8 original datagrams to support multi-packet `ClientHello` flights (such as post-quantum key shares). Any unexpected frame type aborts the pending flight.
-4. **TLS `ClientHello` SNI parsing:** Once contiguous `CRYPTO` bytes cover the `ClientHello` handshake message (type `1`), scans TLS extensions for `server_name` (extension `0`, host name type `0`).
-5. **Route binding:** Lowercases the SNI, strips `.<domain>`, looks up the admitted connector, allocates a non-zero `uint32` return-route ID, records `clientAddr -> route` and `returnRouteID -> route`, and enqueues all buffered original UDP datagrams untouched onto the connector's 128-packet outbound queue.
+- Accepts only datagrams of at least 1,200 bytes with QUIC v1 (`0x00000001`, header nibble `0xc0`) or QUIC v2 (`0x6b3343cf`, nibble `0xd0`) client Initial headers.
+- Derives the client Initial secret from the destination connection ID and version salt (`quic ` labels for v1, `quicv2 ` for v2; AES-128-GCM per [RFC 9001 §5.2](https://www.rfc-editor.org/rfc/rfc9001.html#section-5.2) and [RFC 9369 §3](https://www.rfc-editor.org/rfc/rfc9369.html#section-3)).
+- Walks `PADDING` (`0`), `PING` (`1`), and `CRYPTO` (`6`) frames into a 16 KiB buffer while buffering up to 8 original datagrams so multi-packet post-quantum `ClientHello` flights (with ML-KEM key shares) reassemble cleanly. Unexpected frame types discard the pending flight.
+- Once contiguous `CRYPTO` bytes cover `ClientHello` (type `1`), scans extensions for `server_name` (extension `0`, host name type `0`), lowercases it, strips `.<domain>`, binds `clientAddr -> route` and `returnRouteID -> route` (verifying/consuming an admission ticket if enabled), and enqueues all buffered original datagrams untouched onto the connector's 128-packet outbound queue.
 
-### Per-client backend sockets
-
-When `vagus connect` receives a forwarded packet with a new return-route ID, it opens a dedicated connected UDP socket (`net.DialUDP`) to `-backend`. Each client appears to the service from a distinct local UDP port, preserving QUIC demultiplexing and peer-address tracking.
-
-Each client route expires after `2 minutes` (`RouteLifetime`) of inactivity in both directions, up to `1,024` active routes (`MaxRoutes`).
+For each new return-route ID, `vagus connect` opens a dedicated connected UDP socket (`net.DialUDP`) to `-backend`, expiring after 2 minutes (`RouteLifetime`) of bidirectional inactivity, up to 1,024 active routes per connector (`MaxRoutes`). See [Routing constraints](operations.md#routing-constraints) for ECH, migration, and tuple-binding limits.
 
 ## Framing modes
 
-Every forwarded inner UDP datagram is prefixed with its 4-byte big-endian non-zero `uint32` return-route ID.
+Every forwarded inner UDP datagram starts with a 4-byte big-endian non-zero `uint32` return-route ID prefix.
 
 ### Stream mode
 
-Default mode (`-mode stream`). Forwarded packets reuse the bidirectional QUIC stream opened for admission:
+Default (`-mode stream`). Reuses the bidirectional admission QUIC stream:
 
 | Field | Size | Encoding |
 | --- | --- | --- |
-| Record length | 2 bytes | Big-endian `uint16`, equal to `4 + len(payload)` (maximum `65535`) |
+| Record length | 2 bytes | Big-endian `uint16`, equal to `4 + len(payload)` (max `65535`) |
 | Return-route ID | 4 bytes | Big-endian non-zero `uint32` |
-| Original UDP payload | 1 to 65,531 bytes | Untouched inner QUIC UDP datagram |
+| Inner UDP payload | 1 to 65,531 bytes | Untouched client/service QUIC datagram |
 
-- Records must be 5 to 65,535 bytes total (including the 4-byte return-route ID).
-- Stream writes use a 5-second deadline. A write failure closes the control link with application error `1` (`"packet stream write failed"`).
-- QUIC stream segmentation splits large records across outer packets automatically.
+Records must be 5 to 65,535 bytes total. Writes have a 5-second deadline; a failure closes the control link with application error `1` (`"packet stream write failed"`). QUIC stream segmentation splits large records across outer packets automatically.
 
 ### Datagram mode
 
-Enabled with `-mode datagram`. Forwarded packets travel inside QUIC `DATAGRAM` frames (RFC 9221):
+Enabled with `-mode datagram`. Uses QUIC `DATAGRAM` frames (RFC 9221):
 
 | Field | Size | Encoding |
 | --- | --- | --- |
 | Return-route ID | 4 bytes | Big-endian non-zero `uint32` |
-| Original UDP payload | Variable | Untouched inner QUIC UDP datagram |
+| Inner UDP payload | Variable | Untouched client/service QUIC datagram |
 
-- QUIC `DATAGRAM` frames preserve packet boundaries, so no length prefix is added.
-- Because the control link disables Path MTU Discovery with a fixed 1,452-byte outer UDP payload, `4 + len(payload)` must fit within the connection's `MaxDatagramPayloadSize`.
-- Packets exceeding capacity (`*quic.DatagramTooLargeError`) are dropped without closing the link, and a one-time warning is logged per control link.
+No length prefix is needed because `DATAGRAM` frames preserve message boundaries. Because PMTUD is disabled at a 1,452-byte outer UDP payload, `4 + len(payload)` must fit within `MaxDatagramPayloadSize`. Oversized packets (`*quic.DatagramTooLargeError`) are dropped without closing the link and logged once per control link.
 
-## Browser sessions over WebSocket
+## WebSocket fallback sessions
 
-A page whose network blocks UDP can't use WebTransport. It can reach a connector that accepts sessions (`hello.sessions`, `connector.WithSessions`) through a WebSocket to the relay's own HTTPS origin instead:
+When UDP is blocked, the Wasm browser client can connect to a connector advertising `hello.sessions = true` (`connector.WithSessions`) over a WebSocket to the relay's HTTPS listener:
 
-1. **Upgrade.** The page opens `wss://<relay-host>/v1/sessions/<ticket>` when the relay requires admission (the ticket from `POST /v1/routes/<route-id>`, consumed once, from the same IP address, with an allowed `Origin`), or `/v1/sessions/<route-id>` otherwise. The WebSocket's TLS ends at the relay.
-2. **Stream to the connector.** The relay opens a bidirectional stream on the connector's control link, writes `session` with the page's `Origin`, then copies the WebSocket's binary messages to the stream and the stream's bytes to the page as binary messages, unread. Either side closing ends both: a normal WebSocket close sends the stream's FIN, anything else resets it.
-3. **Noise inside.** On that byte stream, each Noise message follows its length in 2 bytes, big-endian. The page and the service run `Noise_NK_25519_ChaChaPoly_SHA256` (`pkg/noise`) to one of the Noise static keys the route's statement lists, with the prologue `"vagus session v1\x00"` followed by the route ID. The page's first payload is `{path}`, the path it asks for (starting with `/`, at most 1,024 bytes); the service answers `{}`. The connector tries each of its current Noise keys (`SetNoiseKeys`), so a key keeps working through rotation.
-4. **Streams.** Every Noise message after the handshake is one frame (`pkg/session`). A data frame is the byte `0x00`, a 4-byte big-endian stream ID, and the stream's bytes. A control frame is the byte `0x01` and a MessagePack map `{kind, stream, credit, code, reason}`:
+1. The client opens `wss://<relay-host>/v1/sessions/<ticket>` (when admission is enabled; single-use ticket bound to client IP and allowed `Origin`) or `wss://<relay-host>/v1/sessions/<route-id>` otherwise. WebSocket TLS ends at the relay (with `X25519MLKEM768` enforced).
+2. The relay opens a bidirectional QUIC stream on the connector's control link, writes a `session` control message containing the page's `Origin`, and relays bytes bidirectionally between WebSocket binary messages and the stream without inspecting them. Normal WebSocket close sends stream FIN; abnormal close resets the stream.
+3. Over that byte stream, each Noise message is prefixed with a 2-byte big-endian length. Client and service run `Noise_NKhfs_25519+MLKEM1024_ChaChaPoly_SHA256` (`pkg/noise`, Noise NK revision 34 with hybrid forward secrecy `hfs` revision 1 and ML-KEM-1024) against a static X25519 key listed in the route's signed statement, with prologue `"vagus session v2\x00" || routeID` (hello overhead: 1,632 B; reply overhead: 1,632 B). Handshake payloads are empty (`{}` on reply); once transport keys (derived from both X25519 and ephemeral ML-KEM-1024) are established, the client sends `{path}` (starting with `/`, up to 1,024 bytes) in the first transport message so the path is post-quantum encrypted as well. The connector tries each key from `SetNoiseKeys` so sessions continue working across key rotation.
+4. Every subsequent Noise transport message contains one `pkg/session` frame: either a data frame (`0x00` + 4-byte big-endian stream ID + payload bytes) or a control frame (`0x01` + MessagePack map `{kind, stream, credit, code, reason}`):
 
 | `kind` | Meaning |
 | --- | --- |
-| `open` | The sender opened `stream`: odd IDs are the page's, even ones the service's, each side's in increasing order |
-| `credit` | The sender may receive `credit` more bytes on `stream`, or on the whole session when `stream` is 0 |
-| `fin` | The sender wrote all it will on `stream` |
-| `reset` | The sender abandoned writing `stream`, with `code` |
-| `stop` | The sender won't read `stream` any more, with `code`; the peer's writes to it fail |
-| `close` | The sender ends the session, with `code` and `reason` (at most 256 bytes) |
-| `ping` | Nothing: each side writes one when it has written nothing for 30 seconds |
+| `open` | Opens `stream` (odd IDs from browser, even IDs from service, monotonically increasing) |
+| `credit` | Grants `credit` additional receive bytes on `stream` (or session-wide when `stream` is `0`) |
+| `fin` | Half-closes sender's write side on `stream` |
+| `reset` | Aborts sender's write side on `stream` with `code` |
+| `stop` | Tells peer to stop writing on `stream` with `code` |
+| `close` | Closes the session with `code` and optional `reason` (up to 256 bytes) |
+| `ping` | Keepalive sent after 30 seconds without outbound traffic |
 
-Each stream starts with 256 KiB of credit and each session with 1 MiB; receiving past either ends the session. A side refuses a stream past 128 open ones or past 32 waiting to be accepted with `stop` and `reset`, code `0x52`. A service with no room for a session closes it with code `0x42`; a side that finds the protocol broken closes with code `0x01`. An unknown `kind` breaks the protocol.
-
-## Protocol limitations
-
-- **QUIC versions:** New routes must begin with a QUIC v1 or v2 Initial. After route binding, the relay forwards datagrams without inspecting the version.
-- **Plaintext SNI required:** Encrypted ClientHello (ECH) hides the server name from the relay and cannot be routed.
-- **Tuple-bound return paths:** Return routing keys off the client's UDP `IP:port`. QUIC connection migration and multiplexing multiple services over one client UDP socket are unsupported.
-- **No relay-side identity ACL:** Any connector proving possession of an Ed25519 key can claim its own route ID if it can reach `-control`. Restrict `-control` with a firewall or private network for a closed relay.
+Initial flow-control windows are 256 KiB per stream and 1 MiB per session; exceeding either closes the session. Streams beyond 128 open or 32 queued for accept are refused with `stop` and `reset` (code `0x52`). A service without capacity closes the session with code `0x42`; protocol violations close with code `0x01`.

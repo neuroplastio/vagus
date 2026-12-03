@@ -1,4 +1,4 @@
 # vagus's docs as its website shows them: the README is the overview,
 # and each page in this directory says where it goes in its front matter.
 name: vagus
-description: "WebTransport QUIC relay for browsers and tailnet handoff for native peers."
+description: "QUIC and WebTransport relay for services behind NAT."

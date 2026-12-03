@@ -1,8 +1,8 @@
 # Examples
 
-| Example | What it shows |
+| Example | Description |
 | --- | --- |
-| [quic-echo](quic-echo) | The smallest round trip: a QUIC echo service and client, with the CLI's relay and connector. The README's five-minute try uses it. |
-| [chat](chat) | From end to end: a service that embeds the connector and serves WebTransport, and a page that dials it through the relay. |
-| [compose](compose) | The relay and the connector as containers, with Docker Compose. |
-| [browser](../pkg/browser/example) | The TinyGo browser client, against a WebTransport echo service. |
+| [quic-echo](quic-echo) | Minimal QUIC echo service and client using `vagus relay` and `vagus connect` (used in [Local setup](../docs/local-setup.md)) |
+| [chat](chat) | End-to-end WebTransport chat room: embeds `pkg/connector`, pins certificates with `pkg/pin/pintls`, and serves a browser page |
+| [compose](compose) | Running `vagus relay` and `vagus connect` with Docker Compose |
+| [browser](../pkg/browser/example) | TinyGo Wasm browser client dialing a WebTransport echo service |
