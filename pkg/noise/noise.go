@@ -1,4 +1,4 @@
-// Package noise implements Noise_NKhfs_25519+MLKEM768_ChaChaPoly_SHA256
+// Package noise implements Noise_NKhfs_25519+MLKEM1024_ChaChaPoly_SHA256
 // (Noise revision 34 with the hfs extension, revision 1). The initiator's
 // first payload is sealed under X25519 alone.
 package noise
@@ -18,12 +18,12 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
-const Protocol = "Noise_NKhfs_25519+MLKEM768_ChaChaPoly_SHA256"
+const Protocol = "Noise_NKhfs_25519+MLKEM1024_ChaChaPoly_SHA256"
 
 const (
 	PublicKeySize     = 32
-	KEMPublicKeySize  = mlkem.EncapsulationKeySize768
-	KEMCiphertextSize = mlkem.CiphertextSize768
+	KEMPublicKeySize  = mlkem.EncapsulationKeySize1024
+	KEMCiphertextSize = mlkem.CiphertextSize1024
 	MaxMessage        = 65535
 	Overhead          = chacha20poly1305.Overhead
 	MaxPlaintext      = MaxMessage - Overhead
@@ -45,8 +45,8 @@ var (
 
 var (
 	newEphemeral = func() (*ecdh.PrivateKey, error) { return ecdh.X25519().GenerateKey(rand.Reader) }
-	newKEM       = mlkem.GenerateKey768
-	encapsulate  = func(ek *mlkem.EncapsulationKey768) (sharedKey, ciphertext []byte, err error) {
+	newKEM       = mlkem.GenerateKey1024
+	encapsulate  = func(ek *mlkem.EncapsulationKey1024) (sharedKey, ciphertext []byte, err error) {
 		sharedKey, ciphertext = ek.Encapsulate()
 		return sharedKey, ciphertext, nil
 	}
@@ -181,7 +181,7 @@ func (t *Transport) HandshakeHash() []byte { return bytes.Clone(t.hash[:]) }
 type Initiator struct {
 	s  symmetric
 	e  *ecdh.PrivateKey
-	e1 *mlkem.DecapsulationKey768
+	e1 *mlkem.DecapsulationKey1024
 }
 
 func Initiate(responder *ecdh.PublicKey, prologue, payload []byte) (*Initiator, []byte, error) {
@@ -262,7 +262,7 @@ func (i *Initiator) Finish(reply []byte) ([]byte, *Transport, error) {
 type Responder struct {
 	s      symmetric
 	re     *ecdh.PublicKey
-	re1    *mlkem.EncapsulationKey768
+	re1    *mlkem.EncapsulationKey1024
 	static int
 }
 
@@ -295,7 +295,7 @@ func Respond(statics []*ecdh.PrivateKey, prologue, hello []byte) (*Responder, []
 		if err != nil {
 			continue
 		}
-		re1, err := mlkem.NewEncapsulationKey768(ek)
+		re1, err := mlkem.NewEncapsulationKey1024(ek)
 		if err != nil {
 			return nil, nil, ErrAuthentication
 		}

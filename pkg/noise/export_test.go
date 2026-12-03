@@ -23,9 +23,9 @@ func SetEphemerals(keys ...*ecdh.PrivateKey) (restore func()) {
 // bytes); it returns a function that restores fresh randomness.
 func SetKEM(seed, random []byte) (restore func()) {
 	oldKey, oldEncap := newKEM, encapsulate
-	newKEM = func() (*mlkem.DecapsulationKey768, error) { return mlkem.NewDecapsulationKey768(seed) }
-	encapsulate = func(ek *mlkem.EncapsulationKey768) ([]byte, []byte, error) {
-		return mlkemtest.Encapsulate768(ek, random)
+	newKEM = func() (*mlkem.DecapsulationKey1024, error) { return mlkem.NewDecapsulationKey1024(seed) }
+	encapsulate = func(ek *mlkem.EncapsulationKey1024) ([]byte, []byte, error) {
+		return mlkemtest.Encapsulate1024(ek, random)
 	}
 	return func() { newKEM, encapsulate = oldKey, oldEncap }
 }

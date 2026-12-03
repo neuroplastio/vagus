@@ -9,6 +9,7 @@ import (
 	"errors"
 	"flag"
 	"os"
+	"strconv"
 	"testing"
 
 	"neuroplast.io/vagus/pkg/noise"
@@ -72,73 +73,75 @@ func TestVectors(t *testing.T) {
 	}
 	for i := range file.Vectors {
 		v := &file.Vectors[i]
-		if v.Protocol != noise.Protocol {
-			t.Fatalf("vector for %s", v.Protocol)
-		}
-		static := private(t, v.RespStatic)
-		if !bytes.Equal(static.PublicKey().Bytes(), unhex(t, v.InitRemoteStatic)) {
-			t.Fatal("init_remote_static isn't resp_static's public key")
-		}
-		t.Cleanup(noise.SetEphemerals(private(t, v.InitEphemeral), private(t, v.RespEphemeral)))
-		t.Cleanup(noise.SetKEM(unhex(t, v.InitKEMSeed), unhex(t, v.RespKEMRandom)))
-		ini, hello, err := noise.Initiate(static.PublicKey(), unhex(t, v.InitPrologue), unhex(t, v.Messages[0].Payload))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if *update {
-			v.Messages[0].Ciphertext = hex.EncodeToString(hello)
-		}
-		if got := hex.EncodeToString(hello); got != v.Messages[0].Ciphertext {
-			t.Fatalf("hello %s, want %s", got, v.Messages[0].Ciphertext)
-		}
-		other, _ := ecdh.X25519().GenerateKey(rand.Reader)
-		res, payload, err := noise.Respond([]*ecdh.PrivateKey{other, static}, unhex(t, v.RespPrologue), hello)
-		if err != nil || res.Static() != 1 || !bytes.Equal(payload, unhex(t, v.Messages[0].Payload)) {
-			t.Fatalf("respond: %v, static %v", err, res)
-		}
-		reply, rt, err := res.Reply(unhex(t, v.Messages[1].Payload))
-		if err != nil {
-			t.Fatal(err)
-		}
-		if *update {
-			v.Messages[1].Ciphertext = hex.EncodeToString(reply)
-		}
-		if got := hex.EncodeToString(reply); got != v.Messages[1].Ciphertext {
-			t.Fatalf("reply %s, want %s", got, v.Messages[1].Ciphertext)
-		}
-		payload, it, err := ini.Finish(reply)
-		if err != nil || !bytes.Equal(payload, unhex(t, v.Messages[1].Payload)) {
-			t.Fatalf("finish: %v", err)
-		}
-		if *update {
-			v.HandshakeHash = hex.EncodeToString(it.HandshakeHash())
-		}
-		for _, tr := range []*noise.Transport{it, rt} {
-			if got := hex.EncodeToString(tr.HandshakeHash()); got != v.HandshakeHash {
-				t.Fatalf("handshake hash %s, want %s", got, v.HandshakeHash)
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			if v.Protocol != noise.Protocol {
+				t.Fatalf("vector for %s", v.Protocol)
 			}
-		}
-		// Transport messages alternate, the initiator first.
-		for n, m := range v.Messages[2:] {
-			send, recv := it, rt
-			if n%2 == 1 {
-				send, recv = rt, it
+			static := private(t, v.RespStatic)
+			if !bytes.Equal(static.PublicKey().Bytes(), unhex(t, v.InitRemoteStatic)) {
+				t.Fatal("init_remote_static isn't resp_static's public key")
 			}
-			sealed, err := send.Seal(nil, unhex(t, m.Payload))
+			t.Cleanup(noise.SetEphemerals(private(t, v.InitEphemeral), private(t, v.RespEphemeral)))
+			t.Cleanup(noise.SetKEM(unhex(t, v.InitKEMSeed), unhex(t, v.RespKEMRandom)))
+			ini, hello, err := noise.Initiate(static.PublicKey(), unhex(t, v.InitPrologue), unhex(t, v.Messages[0].Payload))
 			if err != nil {
 				t.Fatal(err)
 			}
 			if *update {
-				v.Messages[n+2].Ciphertext = hex.EncodeToString(sealed)
+				v.Messages[0].Ciphertext = hex.EncodeToString(hello)
 			}
-			if got := hex.EncodeToString(sealed); got != v.Messages[n+2].Ciphertext {
-				t.Fatalf("message %d: %s, want %s", n+2, got, v.Messages[n+2].Ciphertext)
+			if got := hex.EncodeToString(hello); got != v.Messages[0].Ciphertext {
+				t.Fatalf("hello %s, want %s", got, v.Messages[0].Ciphertext)
 			}
-			opened, err := recv.Open(nil, sealed)
-			if err != nil || !bytes.Equal(opened, unhex(t, m.Payload)) {
-				t.Fatalf("message %d opened %x, %v", n+2, opened, err)
+			other, _ := ecdh.X25519().GenerateKey(rand.Reader)
+			res, payload, err := noise.Respond([]*ecdh.PrivateKey{other, static}, unhex(t, v.RespPrologue), hello)
+			if err != nil || res.Static() != 1 || !bytes.Equal(payload, unhex(t, v.Messages[0].Payload)) {
+				t.Fatalf("respond: %v, static %v", err, res)
 			}
-		}
+			reply, rt, err := res.Reply(unhex(t, v.Messages[1].Payload))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if *update {
+				v.Messages[1].Ciphertext = hex.EncodeToString(reply)
+			}
+			if got := hex.EncodeToString(reply); got != v.Messages[1].Ciphertext {
+				t.Fatalf("reply %s, want %s", got, v.Messages[1].Ciphertext)
+			}
+			payload, it, err := ini.Finish(reply)
+			if err != nil || !bytes.Equal(payload, unhex(t, v.Messages[1].Payload)) {
+				t.Fatalf("finish: %v", err)
+			}
+			if *update {
+				v.HandshakeHash = hex.EncodeToString(it.HandshakeHash())
+			}
+			for _, tr := range []*noise.Transport{it, rt} {
+				if got := hex.EncodeToString(tr.HandshakeHash()); got != v.HandshakeHash {
+					t.Fatalf("handshake hash %s, want %s", got, v.HandshakeHash)
+				}
+			}
+			// Transport messages alternate, the initiator first.
+			for n, m := range v.Messages[2:] {
+				send, recv := it, rt
+				if n%2 == 1 {
+					send, recv = rt, it
+				}
+				sealed, err := send.Seal(nil, unhex(t, m.Payload))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if *update {
+					v.Messages[n+2].Ciphertext = hex.EncodeToString(sealed)
+				}
+				if got := hex.EncodeToString(sealed); got != v.Messages[n+2].Ciphertext {
+					t.Fatalf("message %d: %s, want %s", n+2, got, v.Messages[n+2].Ciphertext)
+				}
+				opened, err := recv.Open(nil, sealed)
+				if err != nil || !bytes.Equal(opened, unhex(t, m.Payload)) {
+					t.Fatalf("message %d opened %x, %v", n+2, opened, err)
+				}
+			}
+		})
 	}
 	if *update {
 		out, err := json.MarshalIndent(file, "", "  ")

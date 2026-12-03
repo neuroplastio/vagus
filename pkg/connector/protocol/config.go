@@ -1,10 +1,14 @@
 package protocol
 
 import (
+	"crypto/tls"
 	"time"
 
 	"github.com/quic-go/quic-go"
 )
+
+// KeyExchange is the control link's only TLS key exchange.
+const KeyExchange = tls.SecP384r1MLKEM1024
 
 const (
 	RouteLifetime = 2 * time.Minute

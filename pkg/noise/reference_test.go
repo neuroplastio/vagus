@@ -128,7 +128,7 @@ func refRun(t *testing.T, v *vector, msg1, msg2 []string) (hello, reply []byte, 
 	ini.mixHash(unhex(t, v.InitRemoteStatic))
 	res.mixHash(refPublic(t, rs))
 
-	var ie1 *mlkem.DecapsulationKey768
+	var ie1 *mlkem.DecapsulationKey1024
 	var rie1 []byte
 	for _, tok := range msg1 {
 		switch tok {
@@ -138,7 +138,7 @@ func refRun(t *testing.T, v *vector, msg1, msg2 []string) (hello, reply []byte, 
 		case "es":
 			ini.mixKey(refDH(t, ie, unhex(t, v.InitRemoteStatic)))
 		case "e1":
-			k, err := mlkem.NewDecapsulationKey768(unhex(t, v.InitKEMSeed))
+			k, err := mlkem.NewDecapsulationKey1024(unhex(t, v.InitKEMSeed))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -157,7 +157,7 @@ func refRun(t *testing.T, v *vector, msg1, msg2 []string) (hello, reply []byte, 
 		case "es":
 			res.mixKey(refDH(t, rs, rie))
 		case "e1":
-			n := mlkem.EncapsulationKeySize768 + chacha20poly1305.Overhead
+			n := mlkem.EncapsulationKeySize1024 + chacha20poly1305.Overhead
 			rie1 = res.decryptAndHash(t, rest[:n])
 			rest = rest[n:]
 		}
@@ -173,11 +173,11 @@ func refRun(t *testing.T, v *vector, msg1, msg2 []string) (hello, reply []byte, 
 		case "ee":
 			res.mixKey(refDH(t, re, rie))
 		case "ekem1":
-			ek, err := mlkem.NewEncapsulationKey768(rie1)
+			ek, err := mlkem.NewEncapsulationKey1024(rie1)
 			if err != nil {
 				t.Fatal(err)
 			}
-			kem, ct, err := mlkemtest.Encapsulate768(ek, unhex(t, v.RespKEMRandom))
+			kem, ct, err := mlkemtest.Encapsulate1024(ek, unhex(t, v.RespKEMRandom))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -196,7 +196,7 @@ func refRun(t *testing.T, v *vector, msg1, msg2 []string) (hello, reply []byte, 
 		case "ee":
 			ini.mixKey(refDH(t, ie, ire))
 		case "ekem1":
-			n := mlkem.CiphertextSize768 + chacha20poly1305.Overhead
+			n := mlkem.CiphertextSize1024 + chacha20poly1305.Overhead
 			ct := ini.decryptAndHash(t, rest[:n])
 			rest = rest[n:]
 			kem, err := ie1.Decapsulate(ct)
@@ -215,7 +215,7 @@ func refRun(t *testing.T, v *vector, msg1, msg2 []string) (hello, reply []byte, 
 	return hello, reply, hex.EncodeToString(ini.h)
 }
 
-// A hello whose sealed e1 isn't a valid ML-KEM-768 key is refused, though
+// A hello whose sealed e1 isn't a valid ML-KEM-1024 key is refused, though
 // its tag checks out.
 func TestRespondRefusesAnInvalidKEMKey(t *testing.T) {
 	k, _ := ecdh.X25519().GenerateKey(rand.Reader)
@@ -225,7 +225,7 @@ func TestRespondRefusesAnInvalidKEMKey(t *testing.T) {
 	hello := bytes.Clone(e.PublicKey().Bytes())
 	r.mixHash(hello)
 	r.mixKey(refDH(t, e.Bytes(), k.PublicKey().Bytes()))
-	hello = append(hello, r.encryptAndHash(t, bytes.Repeat([]byte{0xff}, mlkem.EncapsulationKeySize768))...)
+	hello = append(hello, r.encryptAndHash(t, bytes.Repeat([]byte{0xff}, mlkem.EncapsulationKeySize1024))...)
 	hello = append(hello, r.encryptAndHash(t, nil)...)
 	if _, _, err := noise.Respond([]*ecdh.PrivateKey{k}, nil, hello); !errors.Is(err, noise.ErrAuthentication) {
 		t.Fatalf("respond: %v", err)

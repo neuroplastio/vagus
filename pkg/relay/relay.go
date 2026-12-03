@@ -185,7 +185,7 @@ func Serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketCon
 	if suffix == "" || strings.ContainsAny(suffix, ":/* ") {
 		return fmt.Errorf("invalid routing domain %q", domain)
 	}
-	ln, err := quic.Listen(controlSocket, &tls.Config{Certificates: []tls.Certificate{certificate}, NextProtos: []string{protocol.ALPN}, MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}}, protocol.Config())
+	ln, err := quic.Listen(controlSocket, &tls.Config{Certificates: []tls.Certificate{certificate}, NextProtos: []string{protocol.ALPN}, MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{protocol.KeyExchange}}, protocol.Config())
 	if err != nil {
 		return err
 	}

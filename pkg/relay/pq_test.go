@@ -13,7 +13,8 @@ import (
 	"neuroplast.io/vagus/pkg/relay"
 )
 
-// The control link and HTTPS listener agree only to X25519MLKEM768.
+// The control link agrees only to protocol.KeyExchange, and the HTTPS
+// listener only to X25519MLKEM768.
 func TestRelayRequiresPostQuantumKeyExchange(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -30,23 +31,25 @@ func TestRelayRequiresPostQuantumKeyExchange(t *testing.T) {
 		<-done
 	}()
 
-	for _, c := range []struct {
+	type tc struct {
 		name   string
 		curves []tls.CurveID
-		ok     bool
-	}{
-		{"default", nil, true},
-		{"x25519 only", []tls.CurveID{tls.X25519}, false},
+		want   tls.CurveID
+	}
+	for _, c := range []tc{
+		{"default", nil, protocol.KeyExchange},
+		{"x25519mlkem768 only", []tls.CurveID{tls.X25519MLKEM768}, 0},
+		{"x25519 only", []tls.CurveID{tls.X25519}, 0},
 	} {
 		t.Run("control/"+c.name, func(t *testing.T) {
 			cfg := &tls.Config{ServerName: "control.test", RootCAs: roots, NextProtos: []string{protocol.ALPN}, MinVersion: tls.VersionTLS13, CurvePreferences: c.curves}
 			dctx, dcancel := context.WithTimeout(ctx, 3*time.Second)
 			defer dcancel()
 			conn, err := quic.DialAddr(dctx, control.LocalAddr().String(), cfg, protocol.Config())
-			if !c.ok {
+			if c.want == 0 {
 				if err == nil {
 					_ = conn.CloseWithError(0, "")
-					t.Fatal("the relay accepted a control link without ML-KEM")
+					t.Fatal("the relay accepted the control link")
 				}
 				return
 			}
@@ -54,7 +57,7 @@ func TestRelayRequiresPostQuantumKeyExchange(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = conn.CloseWithError(0, "") }()
-			if got := conn.ConnectionState().TLS.CurveID; got != tls.X25519MLKEM768 {
+			if got := conn.ConnectionState().TLS.CurveID; got != c.want {
 				t.Fatalf("control link key exchange %v", got)
 			}
 			// quic-go v0.59.0 can panic closing straight after the dial.
@@ -62,13 +65,18 @@ func TestRelayRequiresPostQuantumKeyExchange(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+	for _, c := range []tc{
+		{"default", nil, tls.X25519MLKEM768},
+		{"x25519 only", []tls.CurveID{tls.X25519}, 0},
+	} {
 		t.Run("https/"+c.name, func(t *testing.T) {
 			d := tls.Dialer{Config: &tls.Config{ServerName: "control.test", RootCAs: roots, MinVersion: tls.VersionTLS13, CurvePreferences: c.curves}}
 			conn, err := d.DialContext(ctx, "tcp4", ln.Addr().String())
-			if !c.ok {
+			if c.want == 0 {
 				if err == nil {
 					_ = conn.Close()
-					t.Fatal("the relay accepted HTTPS without ML-KEM")
+					t.Fatal("the relay accepted HTTPS")
 				}
 				return
 			}
@@ -76,7 +84,7 @@ func TestRelayRequiresPostQuantumKeyExchange(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer func() { _ = conn.Close() }()
-			if got := conn.(*tls.Conn).ConnectionState().CurveID; got != tls.X25519MLKEM768 {
+			if got := conn.(*tls.Conn).ConnectionState().CurveID; got != c.want {
 				t.Fatalf("HTTPS key exchange %v", got)
 			}
 		})
@@ -85,7 +93,7 @@ func TestRelayRequiresPostQuantumKeyExchange(t *testing.T) {
 
 func TestConnectorRequiresPostQuantumKeyExchange(t *testing.T) {
 	cert, roots := certificate(t, "control.test")
-	ln, err := quic.Listen(socket(t), &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{protocol.ALPN}, MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519}}, protocol.Config())
+	ln, err := quic.Listen(socket(t), &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{protocol.ALPN}, MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}}, protocol.Config())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,6 +101,6 @@ func TestConnectorRequiresPostQuantumKeyExchange(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	if _, err := connector.Probe(ctx, ln.Addr().String(), &tls.Config{ServerName: "control.test", RootCAs: roots, CurvePreferences: []tls.CurveID{tls.X25519}}); err == nil {
-		t.Fatal("probed a relay offering X25519 alone")
+		t.Fatal("probed a relay without " + protocol.KeyExchange.String())
 	}
 }

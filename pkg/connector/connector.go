@@ -170,7 +170,7 @@ func Probe(ctx context.Context, address string, config *tls.Config) (time.Durati
 	cfg := config.Clone()
 	cfg.NextProtos = []string{protocol.ALPN}
 	cfg.MinVersion = tls.VersionTLS13
-	cfg.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+	cfg.CurvePreferences = []tls.CurveID{protocol.KeyExchange}
 	c, err := quic.DialAddr(ctx, address, cfg, protocol.Config())
 	if err != nil {
 		return 0, err
@@ -219,7 +219,7 @@ func Dial(ctx context.Context, address string, config *tls.Config, signer crypto
 	cfg := config.Clone()
 	cfg.NextProtos = []string{protocol.ALPN}
 	cfg.MinVersion = tls.VersionTLS13
-	cfg.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
+	cfg.CurvePreferences = []tls.CurveID{protocol.KeyExchange}
 	qc := protocol.Config()
 	if o.sessions {
 		qc = protocol.SessionConfig()
