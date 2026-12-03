@@ -119,18 +119,20 @@ Read a step's numbers with these in mind:
 
 ### A 2-vCPU, 512 MB relay
 
-These are the results on 2026-12-03 for an AWS Lightsail `nano_3_0` relay: 2 burstable vCPUs and 512 MB, with about 410 MB usable and no swap. It ran stock Ubuntu 24.04 with no sysctl tuning, `vagus` at 98d5b04, and no `GOMEMLIMIT`. The load came from an 8-vCPU VM in the same zone, over private addresses. The load machine never used more than 40% of its CPU, so every limit below is the relay's.
+These are the results on 2026-12-03 for an AWS Lightsail `nano_3_0` relay: 2 burstable vCPUs and 512 MB, with about 410 MB usable and no swap. The VM's own services take about 200 MB of that, which leaves the relay about 180 MB. It ran stock Ubuntu 24.04, `vagus` at 23363a9, `GOMEMLIMIT=250MiB`, and `net.core.rmem_max` and `wmem_max` raised to 7.5 MB, as [operations](operations.md) asks. The load came from an 8-vCPU VM in the same zone, over private addresses. The load machine never used more than 40% of its CPU, so every limit below is the relay's.
 
 | Test | Highest clean step | Where it breaks | What gives out |
 | --- | --- | --- | --- |
-| `throughput` | 4 sessions: 123 MB/s each way (about 2 Gbit/s on the NIC) | Falls to 110 MB/s at 64 sessions and 70 MB/s at 512. At 768, 11 MB/s, then the relay is killed for lack of memory | CPU from 4 sessions on; memory from about 512 |
-| `idle` | 2,000 sessions held, 181 MB RSS | Killed for lack of memory between 2,000 and 4,000 | Memory: about 85 KB a session |
-| `open` | 1,200 new sessions a second, p99 261 ms | 1,600 a second completes only 1,297 a second | CPU |
-| `quic` | 1,000 routes set up at 18,500 a second; 50,000 packets a second (60 MB/s) with no loss | 100,000 sent a second delivers 65,600 (34% lost) | CPU |
+| `throughput` | 4 sessions: 123 MB/s each way (about 2 Gbit/s on the NIC) | 109 MB/s at 64 sessions, 80 MB/s at 512 and 66 MB/s at 1,024, with 143 MB RSS | CPU |
+| `idle` | 2,500 sessions held, 154 MB RSS | Killed for lack of memory between 2,500 and 3,000 | Memory: about 60 KB a session |
+| `idle`, `GOMEMLIMIT=160MiB` | 3,000 sessions held, 153 MB RSS | At 3,500 the garbage collector takes a core; killed before 4,000 | Memory |
+| `open` | 1,200 new sessions a second, p99 37 ms | 1,600 a second completes only 1,323 a second | CPU |
+| `quic` | 1,000 routes set up at 18,000 a second; 50,000 packets a second (60 MB/s) with no loss | 100,000 sent a second delivers 68,500 (32% lost) | CPU |
 
-- **Memory sets the session counts.** A session keeps two 32 KiB copy buffers for its whole life, even idle, so a 512 MB VM holds about 2,000 sessions, not the relay's cap of 4,096. With `GOMEMLIMIT=250MiB` it held 2,500 idle sessions and was killed at 3,000. Under throughput, the limit made no difference.
+- **Memory sets the idle session count.** An idle session costs the relay about 20 KB of heap and 15 KB of goroutine stacks, and the garbage collector's headroom brings that to about 60 KB. Set `GOMEMLIMIT` to the memory the relay can really have, not the VM's size: at 250 MiB, above what this VM had free, the limit never took effect. At 160 MiB the relay held 3,000 idle sessions.
+- **Before 23363a9,** each session kept two 32 KiB copy buffers for its whole life. The relay then held 2,000 idle sessions at 181 MB, and under `throughput` it fell to 11 MB/s at 768 sessions and was killed. Now a session takes a copy buffer only while bytes move.
 - **The network allowance sets bursts.** The `throughput` steps exceeded the VM's inbound bandwidth allowance: `ethtool -S` counted `bw_in_allowance_exceeded`. Until the allowance recovered, the next test's handshakes were slow and some failed. Run `throughput` last, or rest the VM after it.
-- **The UDP buffers set the first flights.** Before 98d5b04, the relay kept Linux's default 208 KiB buffer. A burst of 1,000 first flights overflowed it, and only 79 of the 1,000 routes opened.
+- **The UDP buffers set the first flights.** Before 98d5b04, the relay kept the kernel's default buffer. A burst of 1,000 first flights overflowed it, and only 79 of the 1,000 routes opened.
 
 ## Run the benchmarks
 

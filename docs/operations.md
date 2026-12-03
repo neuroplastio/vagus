@@ -79,7 +79,7 @@ The relay container mounts only the relay certificate and key. Application TLS l
    - Allow inbound UDP to `-public` (for example `443` for HTTP/3 and WebTransport clients).
    - Allow inbound UDP to `-control` from hosts running `vagus connect`.
    - Service hosts need no open inbound ports because `vagus connect` initiates an outbound QUIC control link to `-relay`.
-4. **UDP buffers:** `vagus relay` asks for 7 MiB kernel buffers on its UDP sockets, but Linux caps them at `net.core.rmem_max` and `net.core.wmem_max`. With Linux's default buffer, 208 KiB, a burst of clients' first flights overflows it before the relay reads them: the drops show as `RcvbufErrors` in `/proc/net/snmp`. To give the relay the whole buffer, raise both caps, for example with `sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000` and the same lines in `/etc/sysctl.d/`.
+4. **UDP buffers:** `vagus relay` asks for 7 MiB kernel buffers on its UDP sockets, but Linux caps them at `net.core.rmem_max` and `net.core.wmem_max`. With a smaller cap (Linux's own default is 208 KiB; some images set a few MiB), a burst of clients' first flights overflows it before the relay reads them: the drops show as `RcvbufErrors` in `/proc/net/snmp`. To give the relay the whole buffer, raise both caps, for example with `sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000` and the same lines in `/etc/sysctl.d/`.
 5. **Domain formatting:** `-domain` must be a DNS suffix without a port, spaces, colons, slashes, or `*`. Trailing dots are stripped and suffix matching is case-insensitive.
 
 ## Certificates and identity keys
@@ -189,6 +189,8 @@ These limits are compiled into `pkg/connector/protocol` and `pkg/relay`:
 | Browser sessions (WebSocket) | `4,096` in all, `16` per IPv4 address or IPv6 `/64`, `256` per connector, `60` attempts a minute per IPv4 address or IPv6 `/64`; messages up to `128 KiB`; `2 minutes` with nothing carried either way | The upgrade is refused with `429` (attempts beyond the rate get `Retry-After: 60`); a larger message closes the WebSocket with status `1009`; an idle session is closed (each end of a live one writes at least every 30 seconds) |
 | Sessions waiting in an embedded connector | `16` handshaken, `16` handshaking (10-second deadline) | The session is closed with code `0x42`, or its stream refused |
 | Control link UDP payload size | `1,452 bytes` (PMTUD disabled) | Fixed outer packet size for predictable datagram capacity (requires path MTU at least 1,500 bytes on IPv6 or 1,480 bytes on IPv4) |
+
+Memory, not these limits, usually sets how many sessions a small relay holds: an idle browser session costs about 60 KB of resident memory. Set `GOMEMLIMIT` in the relay's environment to the memory it can really have, after the VM's other services, so the garbage collector works harder before the kernel kills the relay. On a 512 MB VM with about 180 MB free, `GOMEMLIMIT=160MiB` held 3,000 idle sessions ([performance](performance.md#a-2-vcpu-512-mb-relay)).
 
 ### Routing constraints
 
