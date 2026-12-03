@@ -79,7 +79,8 @@ The relay container mounts only the relay certificate and key. Application TLS l
    - Allow inbound UDP to `-public` (for example `443` for HTTP/3 and WebTransport clients).
    - Allow inbound UDP to `-control` from hosts running `vagus connect`.
    - Service hosts need no open inbound ports because `vagus connect` initiates an outbound QUIC control link to `-relay`.
-4. **Domain formatting:** `-domain` must be a DNS suffix without a port, spaces, colons, slashes, or `*`. Trailing dots are stripped and suffix matching is case-insensitive.
+4. **UDP buffers:** `vagus relay` asks for 7 MiB kernel buffers on its UDP sockets, but Linux caps them at `net.core.rmem_max` and `net.core.wmem_max`. With Linux's default buffer, 208 KiB, a burst of clients' first flights overflows it before the relay reads them: the drops show as `RcvbufErrors` in `/proc/net/snmp`. To give the relay the whole buffer, raise both caps, for example with `sysctl -w net.core.rmem_max=7500000 net.core.wmem_max=7500000` and the same lines in `/etc/sysctl.d/`.
+5. **Domain formatting:** `-domain` must be a DNS suffix without a port, spaces, colons, slashes, or `*`. Trailing dots are stripped and suffix matching is case-insensitive.
 
 ## Certificates and identity keys
 

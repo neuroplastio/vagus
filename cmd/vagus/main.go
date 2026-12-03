@@ -111,11 +111,15 @@ func runRelay(ctx context.Context, args []string) error {
 		return err
 	}
 	defer func() { _ = pub.Close() }()
+	growBuffers(pub)
 	ctrl, err := net.ListenPacket("udp", *control)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = ctrl.Close() }()
+	if c, ok := ctrl.(*net.UDPConn); ok {
+		growBuffers(c)
+	}
 	if *admission != "" {
 		if *https != "" || *origins == "" {
 			return errors.New("-admission requires -allow-origins and cannot be combined with -https")
@@ -243,4 +247,19 @@ func bootstrap(ctx context.Context, args []string) error {
 	}
 	fmt.Println(connector.RouteID(key))
 	return nil
+}
+
+// udpBuffer is the kernel buffer the relay asks for on each UDP socket, as
+// quic-go does. Linux's default, 208 KiB, holds about 170 full packets: a
+// burst of clients' first flights overflows it before the relay reads them.
+// The kernel caps it at net.core.rmem_max and wmem_max.
+const udpBuffer = 7 << 20
+
+func growBuffers(c *net.UDPConn) {
+	if err := c.SetReadBuffer(udpBuffer); err != nil {
+		slog.Warn("UDP receive buffer", "error", err)
+	}
+	if err := c.SetWriteBuffer(udpBuffer); err != nil {
+		slog.Warn("UDP send buffer", "error", err)
+	}
 }
