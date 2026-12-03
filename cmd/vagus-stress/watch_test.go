@@ -24,7 +24,10 @@ func TestSamples(t *testing.T) {
 		!near(v.RxMbit, 500) || !near(v.TxMbit, 1000) || !near(v.RxKpps, 50) || !near(v.TxKpps, 100) || v.UDPErrors != 2 || v.UDPBufferDrops != 3 {
 		t.Fatalf("%+v", v)
 	}
-	if w.between(start.Add(time.Second), start.Add(3*time.Second)) != nil {
+	if v := w.between(start.Add(time.Second), start.Add(3*time.Second)); v == nil || v.UDPBufferDrops != 3 {
+		t.Fatalf("a window lost the sample before its start: %+v", v)
+	}
+	if w.between(start.Add(3*time.Second), start.Add(4*time.Second)) != nil {
 		t.Fatal("a window with one sample measured something")
 	}
 	for _, line := range []string{"hz=100 cores=4 cpu=1", "hz=x cores=4", "cores=4", "error=no process named vagus"} {

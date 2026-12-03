@@ -174,18 +174,20 @@ func parseSample(line string) (sample, string) {
 	return s, ""
 }
 
-// between is the VM's use from the first sample at or after start to the
-// last at or before end, nil when the window holds fewer than two.
+// between is the VM's use from the last sample before start, or else the
+// first after it, to the last at or before end, nil without two. Starting
+// before start keeps a burst at the window's start, such as dropped
+// packets, in it.
 func (w *watch) between(start, end time.Time) *vmUsage {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	var a, b *sample
 	for i := range w.samples {
 		s := &w.samples[i]
-		if s.at.Before(start) || s.at.After(end) {
-			continue
+		if s.at.After(end) {
+			break
 		}
-		if a == nil {
+		if s.at.Before(start) || a == nil {
 			a = s
 		}
 		b = s

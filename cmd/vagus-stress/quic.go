@@ -104,11 +104,13 @@ func (r *rig) quic(ctx context.Context, w *watch) error {
 		return fmt.Errorf("first flights: %w", err)
 	}
 
-	// The flights, all at once: how fast the relay decrypts Initials, reads
-	// their SNI and binds routes.
-	logf("sending %d first flights", len(routes))
+	// The flights, at most -parallel waiting for their route at once: how
+	// fast the relay decrypts Initials, reads their SNI and binds routes.
+	// All at once would measure the relay's socket buffer, not its rate.
+	logf("sending %d first flights, %d at a time", len(routes), r.cfg.parallel)
 	sp = begin()
-	for _, q := range routes {
+	for i, q := range routes {
+		r.sink.waitBelow(ctx, i-r.cfg.parallel, time.Second)
 		for _, p := range q.flight {
 			_, _ = q.sock.Write(p)
 		}
@@ -126,7 +128,7 @@ func (r *rig) quic(ctx context.Context, w *watch) error {
 		res.Rate = float64(opened) / last.Sub(sp.start).Seconds()
 	}
 	report(r.cfg, res)
-	logf("  sent in %v; a rate near that is this box's, not the relay's", sent.Round(time.Microsecond))
+	logf("  sent in %v", sent.Round(time.Millisecond))
 	if opened == 0 {
 		return errors.New("no route opened: is -public the relay's public QUIC address, and the relay admitting with -allow-origins?")
 	}
@@ -288,6 +290,24 @@ func (k *sink) waitRoutes(ctx context.Context, want int, quiet time.Duration) {
 			return
 		}
 		_ = sleep(ctx, 10*time.Millisecond)
+	}
+}
+
+// waitBelow waits until more than n routes have brought an Initial, or for
+// quiet without a new one.
+func (k *sink) waitBelow(ctx context.Context, n int, quiet time.Duration) {
+	lastCount, lastChange := -1, time.Now()
+	for ctx.Err() == nil {
+		got, _ := k.opened()
+		if got > n {
+			return
+		}
+		if got != lastCount {
+			lastCount, lastChange = got, time.Now()
+		} else if time.Since(lastChange) > quiet {
+			return
+		}
+		_ = sleep(ctx, 200*time.Microsecond)
 	}
 }
 
