@@ -88,6 +88,9 @@ func runRelay(ctx context.Context, args []string) error {
 	rate := f.Int("admission-rate", 0, "attempts per minute per IPv4 address or IPv6 /64 (default 30)")
 	secretFile := f.String("turnstile-secret-file", "", "require a Turnstile challenge using this secret file")
 	unlimited := f.Bool("disable-per-source-limits", false, "lift the limits on each source address, for a load test from a few machines; never on a public relay")
+	maxConnectors := f.Int("max-connectors", 0, "connectors attached at once (default 1024)")
+	maxRoutes := f.Int("max-routes", 0, "public QUIC clients' routes at once, across connectors (default 1024)")
+	maxSessions := f.Int("max-sessions", 0, "browser sessions at once (default 4096)")
 	debug := f.Bool("debug", false, "log at debug level: Initials dropped for want of an admission ticket, failed connector admissions, dropped return datagrams")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -126,7 +129,18 @@ func runRelay(ctx context.Context, args []string) error {
 		}
 		*https = *admission
 	}
-	options := relay.HTTPSOptions{NativeHandoff: *native, DisablePerSourceLimits: *unlimited}
+	guard := newMemoryGuard()
+	if guard.limit == 0 {
+		slog.Warn("GOMEMLIMIT is unset: the relay won't turn new work away when it runs short of memory")
+	}
+	go guard.run(ctx)
+	options := relay.Options{
+		NativeHandoff:          *native,
+		DisablePerSourceLimits: *unlimited,
+		Limits:                 relay.Limits{Connectors: *maxConnectors, Routes: *maxRoutes, Sessions: *maxSessions},
+		Overloaded:             guard.overloaded,
+		Report:                 guard.report,
+	}
 	if *unlimited {
 		if *https == "" {
 			return errors.New("-disable-per-source-limits requires -https or -admission")
@@ -155,12 +169,11 @@ func runRelay(ctx context.Context, args []string) error {
 			return err
 		}
 		defer func() { _ = tcp.Close() }()
-		return relay.ServeHTTPS(ctx, pub, ctrl, *domain, cert, tcp, options)
-	}
-	if options.Admission != nil || *native {
+		options.HTTPS = tcp
+	} else if options.Admission != nil || *native {
 		return errors.New("enabled HTTPS services require -https or -admission")
 	}
-	return relay.Serve(ctx, pub, ctrl, *domain, cert)
+	return relay.Serve(ctx, pub, ctrl, *domain, cert, options)
 }
 
 func connect(ctx context.Context, args []string) error {

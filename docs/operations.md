@@ -110,6 +110,9 @@ Runs the public QUIC v1/v2 SNI router and the connector control listener.
 | `-admission` | *(disabled)* | HTTPS TCP listen address for browser admission (requires `-allow-origins`; cannot be combined with `-https`) |
 | `-allow-origins` | *(disabled)* | Comma-separated exact page origins allowed to request admission tickets |
 | `-admission-rate` | `0` *(default 30)* | Admission attempts per minute per IPv4 address or IPv6 `/64` |
+| `-max-connectors` | `0` *(default 1024)* | Connectors attached at once |
+| `-max-routes` | `0` *(default 1024)* | Public QUIC clients' routes at once, across connectors |
+| `-max-sessions` | `0` *(default 4096)* | Browser sessions at once |
 | `-disable-per-source-limits` | `false` | Lift every per-source limit (attempts per minute, waiting tickets, statement reads, sessions, pending Initials) and keep the relay-wide ones, for a [load test](performance.md#measure-a-relay-vm) from a few machines. Requires `-https` or `-admission`. Never on a public relay |
 | `-turnstile-secret-file` | *(optional)* | Path to Cloudflare Turnstile secret file requiring challenge verification |
 | `-debug` | `false` | Log debug events: counts of Initials dropped for missing admission tickets (at most once per 10 seconds), failed connector admissions, and dropped return datagrams |
@@ -174,23 +177,40 @@ See [5. Run the relay](self-hosting.md#5-run-the-relay) for hardened systemd uni
 
 ### Resource limits
 
-These limits are compiled into `pkg/connector/protocol` and `pkg/relay`:
+`-max-connectors`, `-max-routes` and `-max-sessions` set three of these limits (`relay.Limits` in Go); the rest are compiled into `pkg/connector/protocol` and `pkg/relay`. Size the three from the relay's memory, as [Memory and capacity](#memory-and-capacity) shows.
 
 | Limit | Value | Behavior when exceeded |
 | --- | --- | --- |
-| Registered connectors | `1,024` | Additional connector admissions are rejected (`ErrRelayFull`, application error `3`) until a slot opens |
-| Active client routes (`MaxRoutes`) | `1,024` | New client handshakes on the relay and new per-client sockets on `connect` are dropped until routes expire |
+| Registered connectors | `1,024`, or `-max-connectors` | Additional connector admissions are rejected (`ErrRelayFull`, application error `3`) until a slot opens |
+| Active client routes, relay-wide | `1,024`, or `-max-routes` | New clients' Initials are dropped until routes expire |
+| Active client routes, per connector (`MaxRoutes`) | `1,024` | New per-client sockets on `connect` are dropped until routes expire, so `-max-routes` above 1,024 helps only with several connectors |
 | Idle route lifetime (`RouteLifetime`) | `2 minutes` | Idle routes are evicted (relay sweeps every 250 ms; `connect` closes idle backend sockets via read deadlines) |
 | Pending Initial handshakes | `128` total (`4` per IPv4 address or IPv6 `/64`), `3 seconds` TTL | Additional incomplete multi-packet Initial flights are dropped until slots free or expire |
 | Multi-packet Initial flight | `8` packets, `16 KiB` CRYPTO data | Oversized, conflicting-overlap, or malformed Initial flights are discarded |
 | Per-connector outbound queue | `128` packets | Excess packets are dropped instead of blocking the public UDP reader for other connectors; inner QUIC recovers from loss |
 | Control admission timeout | `10 seconds` | Unauthenticated control connections are closed |
 | Control link keepalive | `10 seconds` | Maintains NAT bindings and detects dead peers |
-| Browser sessions (WebSocket) | `4,096` in all, `16` per IPv4 address or IPv6 `/64`, `256` per connector, `60` attempts a minute per IPv4 address or IPv6 `/64`; messages up to `128 KiB`; `2 minutes` with nothing carried either way | The upgrade is refused with `429` (attempts beyond the rate get `Retry-After: 60`); a larger message closes the WebSocket with status `1009`; an idle session is closed (each end of a live one writes at least every 30 seconds) |
+| Browser sessions (WebSocket) | `4,096` in all (or `-max-sessions`), `16` per IPv4 address or IPv6 `/64`, `256` per connector, `60` attempts a minute per IPv4 address or IPv6 `/64`; messages up to `128 KiB`; `2 minutes` with nothing carried either way | The upgrade is refused with `429` (attempts beyond the rate get `Retry-After: 60`); a larger message closes the WebSocket with status `1009`; an idle session is closed (each end of a live one writes at least every 30 seconds) |
 | Sessions waiting in an embedded connector | `16` handshaken, `16` handshaking (10-second deadline) | The session is closed with code `0x42`, or its stream refused |
 | Control link UDP payload size | `1,452 bytes` (PMTUD disabled) | Fixed outer packet size for predictable datagram capacity (requires path MTU at least 1,500 bytes on IPv6 or 1,480 bytes on IPv4) |
 
-Memory, not these limits, usually sets how many sessions a small relay holds: an idle browser session costs about 60 KB of resident memory. Set `GOMEMLIMIT` in the relay's environment to the memory it can really have, after the VM's other services, so the garbage collector works harder before the kernel kills the relay. On a 512 MB VM with about 180 MB free, `GOMEMLIMIT=160MiB` held 3,000 idle sessions ([performance](performance.md#a-2-vcpu-512-mb-relay)).
+### Memory and capacity
+
+Memory, not the limits above, usually sets what a small relay holds. Set `GOMEMLIMIT` in the relay's environment to the memory it can really have, after the VM's other services, not to the VM's size. With it set, `vagus relay` watches what it can't free by collecting garbage, its live heap and goroutine stacks, once a second:
+
+- At 80% of `GOMEMLIMIT` the relay is overloaded. It logs `relay overloaded` at `WARN`, and refuses new work: a connector gets `ErrRelayFull` (`relay overloaded`), a client's Initial is dropped, a ticket or session request gets `503` with `Retry-After: 60`. What it holds carries on, and a refused ticket isn't spent.
+- Below 70% it logs `relay no longer overloaded` and takes new work again.
+- Without `GOMEMLIMIT` it logs a warning at start and never refuses work for memory, so the kernel may kill it instead.
+
+The refusals are a backstop. To plan, set `-max-sessions` so that the sessions you expect fit below the 80% line, from what a session costs:
+
+```
+-max-sessions = (0.8 × GOMEMLIMIT − baseline) / cost per session
+```
+
+Measured on 2026-12-03, on one relay with 20 connectors: a baseline of about 15 MB, about 45 KB for each idle session and about 65 KB for each session carrying data as fast as it can. On a 512 MB VM with `GOMEMLIMIT=160MiB`, that is (0.8 × 168 MB − 15 MB) / 45 KB, about 2,600 idle sessions. These are the relay's `memory_bytes`, not its resident memory, which runs higher: the garbage collector lets the heap grow toward `GOMEMLIMIT` before it collects.
+
+Once a minute the relay logs `relay load` at `INFO`: `connectors`, `routes` and `sessions` held, what it refused since the last line (`refused_connectors`, `refused_routes`, `refused_sessions` at their limits; `refused_tickets`, a full ticket table; `refused_connector_sessions`, a connector carrying its 256; `refused_source`, a source past its own limits; `refused_overloaded`), whether it is `overloaded`, and `memory_bytes` against `memory_limit_bytes`. Read a relay's own baseline and cost per session from these lines.
 
 ### Routing constraints
 
@@ -205,5 +225,5 @@ Because the relay maps return paths by client UDP `IP:port` and routes from the 
 
 - `vagus connect` writes `admitted <route-id>` to stderr upon admission and writes fatal errors to stderr on exit.
 - Both `vagus relay` and `vagus connect` log through Go's `log/slog`:
-  - The relay logs nothing about clients by default. With `-debug`, it logs at `DEBUG` a count of Initials dropped for want of an admission ticket (at most every 10 seconds), failed connector admissions (`admission failed`) and return datagrams it couldn't send (`drop return datagram`), without addresses.
+  - The relay logs nothing about clients by default: its once-a-minute `relay load` line and its `relay overloaded` lines carry counts and bytes, never addresses ([Memory and capacity](#memory-and-capacity)). With `-debug`, it logs at `DEBUG` a count of Initials dropped for want of an admission ticket (at most every 10 seconds), failed connector admissions (`admission failed`) and return datagrams it couldn't send (`drop return datagram`), without addresses.
   - The connector logs oversized packets in `datagram` mode as a one-time `WARN` per control link (`packet exceeds held datagram capacity`).

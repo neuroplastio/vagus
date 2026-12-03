@@ -21,18 +21,19 @@ import (
 )
 
 type sessionRig struct {
-	ctx    context.Context
-	https  string
-	roots  *x509.CertPool
-	route  string
-	noise  *ecdh.PrivateKey
-	client *http.Client
+	ctx     context.Context
+	https   string
+	control string
+	roots   *x509.CertPool
+	route   string
+	noise   *ecdh.PrivateKey
+	client  *http.Client
 }
 
 // startSessions runs a relay with options and a connector for one route that
 // accepts sessions and echoes every stream, with the session's Origin and
 // Path reported on got.
-func startSessions(t *testing.T, options relay.HTTPSOptions, got chan<- [2]string) *sessionRig {
+func startSessions(t *testing.T, options relay.Options, got chan<- [2]string) *sessionRig {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 15*time.Second)
 	t.Cleanup(cancel)
@@ -42,7 +43,8 @@ func startSessions(t *testing.T, options relay.HTTPSOptions, got chan<- [2]strin
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = relay.ServeHTTPS(ctx, public, control, "relay.test", cert, ln, options) }()
+	options.HTTPS = ln
+	go func() { _ = relay.Serve(ctx, public, control, "relay.test", cert, options) }()
 	pub, key, _ := ed25519.GenerateKey(rand.Reader)
 	noiseKey, _ := ecdh.X25519().GenerateKey(rand.Reader)
 	c, err := connector.Dial(ctx, control.LocalAddr().String(), &tls.Config{ServerName: "control.test", RootCAs: roots}, key, connector.ModeStream, connector.WithSessions())
@@ -74,7 +76,7 @@ func startSessions(t *testing.T, options relay.HTTPSOptions, got chan<- [2]strin
 	}()
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{ServerName: "control.test", RootCAs: roots}}}
 	t.Cleanup(client.CloseIdleConnections)
-	return &sessionRig{ctx: ctx, https: ln.Addr().String(), roots: roots, route: connector.RouteID(pub), noise: noiseKey, client: client}
+	return &sessionRig{ctx: ctx, https: ln.Addr().String(), control: control.LocalAddr().String(), roots: roots, route: connector.RouteID(pub), noise: noiseKey, client: client}
 }
 
 // dial opens a WebSocket at label from origin and runs a session in it.
@@ -117,7 +119,7 @@ func echo(t *testing.T, s *session.Session) {
 func TestSessionThroughTheRelay(t *testing.T) {
 	t.Parallel()
 	got := make(chan [2]string, 4)
-	r := startSessions(t, relay.HTTPSOptions{}, got)
+	r := startSessions(t, relay.Options{}, got)
 	s, _, err := r.dial(r.route, "https://app.example")
 	if err != nil {
 		t.Fatal(err)
@@ -138,7 +140,7 @@ func TestSessionNeedsATicket(t *testing.T) {
 	t.Parallel()
 	const origin = "https://app.example"
 	got := make(chan [2]string, 4)
-	r := startSessions(t, relay.HTTPSOptions{Admission: &relay.Admission{Origins: []string{origin}}}, got)
+	r := startSessions(t, relay.Options{Admission: &relay.Admission{Origins: []string{origin}}}, got)
 	ticket := func() string {
 		req, _ := http.NewRequestWithContext(r.ctx, http.MethodPost, "https://"+r.https+"/v1/routes/"+r.route, nil)
 		req.Header.Set("Origin", origin)
@@ -192,7 +194,7 @@ func TestSessionNeedsAWillingConnector(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { _ = relay.ServeHTTPS(ctx, public, control, "relay.test", cert, ln, relay.HTTPSOptions{}) }()
+	go func() { _ = relay.Serve(ctx, public, control, "relay.test", cert, relay.Options{HTTPS: ln}) }()
 	cfg := &tls.Config{ServerName: "control.test", RootCAs: roots}
 	client := &http.Client{Transport: &http.Transport{TLSClientConfig: cfg}}
 	defer client.CloseIdleConnections()
@@ -254,7 +256,7 @@ func TestSessionNeedsAWillingConnector(t *testing.T) {
 func TestSessionLimits(t *testing.T) {
 	t.Parallel()
 	got := make(chan [2]string, 64)
-	r := startSessions(t, relay.HTTPSOptions{}, got)
+	r := startSessions(t, relay.Options{}, got)
 	var held []*websocket.Conn
 	defer func() {
 		for _, ws := range held {
@@ -296,7 +298,7 @@ func TestDisablePerSourceLimits(t *testing.T) {
 	t.Parallel()
 	const origin = "https://app.example"
 	got := make(chan [2]string, 128)
-	r := startSessions(t, relay.HTTPSOptions{Admission: &relay.Admission{Origins: []string{origin}}, DisablePerSourceLimits: true}, got)
+	r := startSessions(t, relay.Options{Admission: &relay.Admission{Origins: []string{origin}}, DisablePerSourceLimits: true}, got)
 	var held []*websocket.Conn
 	defer func() {
 		for _, ws := range held {

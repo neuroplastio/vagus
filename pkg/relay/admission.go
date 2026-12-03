@@ -5,13 +5,11 @@ import (
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/tls"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"io"
 	"mime"
-	"net"
 	"net/http"
 	"net/netip"
 	"net/url"
@@ -30,8 +28,8 @@ const StatementHeader = "Vagus-Statement"
 const AdmissionContentType = "application/vnd.vagus.admission+msgpack"
 
 // Admission configures the public HTTPS route issuer. The TCP listener and the
-// public UDP socket must see the same client IP. ServeAdmitted terminates HTTPS
-// using the supplied relay certificate. Backend QUIC stays end to end.
+// public UDP socket must see the same client IP. The relay terminates HTTPS
+// with its own certificate. Backend QUIC stays end to end.
 type Admission struct {
 	Origins           []string
 	AttemptsPerMinute int // per IPv4 address or IPv6 /64; zero selects 30
@@ -176,12 +174,6 @@ func newIssuer(policy Admission) (*issuer, error) {
 		i.origins[origin] = true
 	}
 	return i, nil
-}
-
-// ServeAdmitted enables ticket-only routing for every attached endpoint.
-// The certificate must also authenticate the browser-facing HTTPS hostname.
-func ServeAdmitted(ctx context.Context, public *net.UDPConn, control net.PacketConn, domain string, cert tls.Certificate, https net.Listener, policy Admission) error {
-	return ServeHTTPS(ctx, public, control, domain, cert, https, HTTPSOptions{Admission: &policy})
 }
 
 func (i *limiter) deleteRate(key netip.Prefix) {
@@ -387,7 +379,16 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	}
 	ip := addr.Addr().Unmap()
 	r.mu.Lock()
+	if r.isOverloaded() {
+		r.mu.Unlock()
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	allowed := i.allowAttempt(ip, time.Now())
+	if !allowed {
+		r.refused.Source++
+	}
 	target := r.endpoints[id]
 	r.mu.Unlock()
 	if !allowed {
@@ -493,7 +494,11 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case r.endpoints[id] != target:
 		status = http.StatusNotFound
-	case len(i.tickets) >= 4096 || (!r.unlimitedSources && i.waiting[ip] >= 8):
+	case len(i.tickets) >= 4096:
+		r.refused.Tickets++
+		status = http.StatusTooManyRequests
+	case !r.unlimitedSources && i.waiting[ip] >= 8:
+		r.refused.Source++
 		status = http.StatusTooManyRequests
 	default:
 		i.tickets[label] = ticket{ip: ip, endpoint: target, expires: time.Now().Add(30 * time.Second)}

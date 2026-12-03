@@ -3,6 +3,7 @@ package relay
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -22,7 +23,8 @@ import (
 )
 
 const (
-	maxEndpoints        = 1024
+	defaultConnectors   = 1024
+	defaultRoutes       = 1024
 	maxPending          = 128
 	maxPendingPerSource = 4
 	pooledPacketCap     = 1600
@@ -94,6 +96,10 @@ func (o *opening) release() {
 }
 
 type router struct {
+	limits     Limits
+	overloaded func() bool
+	// refused counts refusals since the last report, under mu.
+	refused       Refused
 	issuer        *issuer
 	statementRate limiter
 	sessionRate   limiter
@@ -165,13 +171,30 @@ func (r *router) deletePending(addr netip.AddrPort) {
 	}
 }
 
-// Serve routes public QUIC v1 and v2 datagrams to authenticated endpoints under domain.
-// The caller owns both UDP sockets and supplies the held link's TLS certificate.
-func Serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketConn, domain string, certificate tls.Certificate) error {
-	return serve(ctx, public, controlSocket, domain, certificate, nil, nil, HTTPSOptions{})
-}
-
-func serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketConn, domain string, certificate tls.Certificate, https net.Listener, admission *issuer, options HTTPSOptions) error {
+// Serve routes public QUIC v1 and v2 datagrams to authenticated endpoints
+// under domain, with the services and limits options select. The caller
+// owns both UDP sockets and supplies the held link's TLS certificate.
+func Serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketConn, domain string, certificate tls.Certificate, options Options) error {
+	if options.HTTPS != nil {
+		defer func() { _ = options.HTTPS.Close() }()
+	}
+	if options.HTTPS == nil && (options.Admission != nil || options.NativeHandoff) {
+		return errors.New("admission and native handoff need an HTTPS listener")
+	}
+	limits := options.Limits
+	if limits.Connectors < 0 || limits.Routes < 0 || limits.Sessions < 0 {
+		return errors.New("negative relay limit")
+	}
+	limits.Connectors = cmp.Or(limits.Connectors, defaultConnectors)
+	limits.Routes = cmp.Or(limits.Routes, defaultRoutes)
+	limits.Sessions = cmp.Or(limits.Sessions, defaultSessions)
+	var admission *issuer
+	if options.Admission != nil {
+		var err error
+		if admission, err = newIssuer(*options.Admission); err != nil {
+			return err
+		}
+	}
 	suffix := strings.ToLower(strings.TrimSuffix(domain, "."))
 	if suffix == "" || strings.ContainsAny(suffix, ":/* ") {
 		return fmt.Errorf("invalid routing domain %q", domain)
@@ -180,7 +203,7 @@ func serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketCon
 	if err != nil {
 		return err
 	}
-	r := &router{issuer: admission, endpoints: make(map[string]*connector), byPeer: make(map[netip.AddrPort]*route), byID: make(map[uint32]*route), pending: make(map[netip.AddrPort]*opening), pendingBySource: make(map[netip.Prefix]int), udp: public, suffix: "." + suffix, statementRate: newLimiter(statementsPerMinute), sessionRate: newLimiter(sessionsPerMinute), sessionsBy: map[netip.Prefix]int{}}
+	r := &router{limits: limits, overloaded: options.Overloaded, issuer: admission, endpoints: make(map[string]*connector), byPeer: make(map[netip.AddrPort]*route), byID: make(map[uint32]*route), pending: make(map[netip.AddrPort]*opening), pendingBySource: make(map[netip.Prefix]int), udp: public, suffix: "." + suffix, statementRate: newLimiter(statementsPerMinute), sessionRate: newLimiter(sessionsPerMinute), sessionsBy: map[netip.Prefix]int{}}
 	if options.DisablePerSourceLimits {
 		r.unlimitedSources = true
 		r.statementRate.unlimited = true
@@ -196,7 +219,7 @@ func serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketCon
 		_ = ln.Close()
 		wg.Wait()
 	}()
-	if https != nil {
+	if https := options.HTTPS; https != nil {
 		handler, err := httpsHandler(r, options.NativeHandoff)
 		if err != nil {
 			return err
@@ -217,7 +240,7 @@ func serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketCon
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		r.expireRoutes(ctx)
+		r.expireRoutes(ctx, options.Report)
 	}()
 	go func() {
 		defer wg.Done()
@@ -270,10 +293,19 @@ func (r *router) hold(ctx context.Context, c *quic.Conn) {
 	// of waiting out that link's idle timeout. The older link is told why.
 	r.mu.Lock()
 	old := r.endpoints[id]
-	if old == nil && len(r.endpoints) >= maxEndpoints {
-		r.mu.Unlock()
-		_ = c.CloseWithError(protocol.CodeFull, "relay full")
-		return
+	if old == nil {
+		why := ""
+		if r.isOverloaded() {
+			why = "relay overloaded"
+		} else if len(r.endpoints) >= r.limits.Connectors {
+			r.refused.Connectors++
+			why = "relay full"
+		}
+		if why != "" {
+			r.mu.Unlock()
+			_ = c.CloseWithError(protocol.CodeFull, why)
+			return
+		}
 	}
 	attached := &connector{conn: c, outbound: make(chan packet, 128), sessions: l.Sessions()}
 	if old != nil {
@@ -472,6 +504,9 @@ func (r *router) selectRoute(addr netip.AddrPort, b []byte) (*route, [][]byte) {
 			if host == "" {
 				bucket := sourceBucket(ip)
 				if len(r.pending) >= maxPending || (!r.unlimitedSources && r.pendingBySource[bucket] >= maxPendingPerSource) {
+					if len(r.pending) < maxPending {
+						r.refused.Source++
+					}
 					active.release()
 					return nil, nil
 				}
@@ -516,8 +551,17 @@ func (r *router) selectRoute(addr netip.AddrPort, b []byte) (*route, [][]byte) {
 	}
 
 	id, ok := strings.CutSuffix(strings.ToLower(host), r.suffix)
-	if !ok || (previous == nil && len(r.byID) >= protocol.MaxRoutes) {
+	if !ok {
 		return nil, nil
+	}
+	if previous == nil {
+		if r.isOverloaded() {
+			return nil, nil
+		}
+		if len(r.byID) >= r.limits.Routes {
+			r.refused.Routes++
+			return nil, nil
+		}
 	}
 	l := r.endpoints[id]
 	if r.issuer != nil {
@@ -578,14 +622,23 @@ func enqueue(peer *route, data []byte) {
 	}
 }
 
-func (r *router) expireRoutes(ctx context.Context) {
+func (r *router) expireRoutes(ctx context.Context, report func(Load)) {
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
+	every := time.Duration(reportEvery.Load())
+	nextReport := time.Now().Add(every)
 	for {
 		select {
 		case <-ctx.Done():
+			if report != nil {
+				report(r.load())
+			}
 			return
 		case now := <-ticker.C:
+			if report != nil && !now.Before(nextReport) {
+				nextReport = now.Add(every)
+				report(r.load())
+			}
 			r.mu.Lock()
 			r.statementRate.expire(now)
 			r.sessionRate.expire(now)
@@ -610,6 +663,31 @@ func (r *router) expireRoutes(ctx context.Context) {
 			r.mu.Unlock()
 		}
 	}
+}
+
+// reportEvery is how often Serve reports the relay's load, in nanoseconds.
+var reportEvery atomic.Int64
+
+func init() { reportEvery.Store(int64(time.Minute)) }
+
+// load is what the relay holds now and what it refused since the last
+// load, which it forgets.
+func (r *router) load() Load {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	l := Load{Connectors: len(r.endpoints), Routes: len(r.byID), Sessions: r.sessions, Refused: r.refused}
+	r.refused = Refused{}
+	return l
+}
+
+// isOverloaded says whether options.Overloaded turns new work away, and
+// counts the refusal when it does. The caller holds mu.
+func (r *router) isOverloaded() bool {
+	if r.overloaded == nil || !r.overloaded() {
+		return false
+	}
+	r.refused.Overloaded++
+	return true
 }
 
 // withoutAddresses is err without the addresses a *net.OpError names, so a

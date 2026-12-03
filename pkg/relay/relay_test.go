@@ -130,10 +130,10 @@ func testQUICRoundTrip(t *testing.T, version quic.Version, mode string, protecte
 		}
 		issue = "https://" + ln.Addr().String() + "/v1/routes/" + strings.SplitN(name, ".", 2)[0]
 		go func() {
-			relayDone <- relay.ServeAdmitted(ctx, public, control, "relay.test", relayCert, ln, relay.Admission{Origins: []string{origin}})
+			relayDone <- relay.Serve(ctx, public, control, "relay.test", relayCert, relay.Options{HTTPS: ln, Admission: &relay.Admission{Origins: []string{origin}}})
 		}()
 	} else {
-		go func() { relayDone <- relay.Serve(ctx, public, control, "relay.test", relayCert) }()
+		go func() { relayDone <- relay.Serve(ctx, public, control, "relay.test", relayCert, relay.Options{}) }()
 	}
 	httpClient := http.Client{Transport: &http.Transport{TLSClientConfig: &tls.Config{ServerName: "control.test", RootCAs: relayRoots}}}
 	defer httpClient.CloseIdleConnections()
@@ -269,7 +269,7 @@ func TestEmptyUDPDatagramOnActiveRoute(t *testing.T) {
 				}
 			}()
 			relayDone := make(chan error, 1)
-			go func() { relayDone <- relay.Serve(ctx, public, control, "relay.test", relayCert) }()
+			go func() { relayDone <- relay.Serve(ctx, public, control, "relay.test", relayCert, relay.Options{}) }()
 			ep, err := connector.Dial(ctx, control.LocalAddr().String(), &tls.Config{ServerName: "control.test", RootCAs: relayRoots}, key, mode)
 			if err != nil {
 				t.Fatal(err)

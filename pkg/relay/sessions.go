@@ -29,7 +29,7 @@ const (
 	sessionsPerMinute = 60
 	// The sessions the relay carries at once: in all, from one source (an
 	// IPv4 address or IPv6 /64), and to one connector.
-	maxSessions          = 4096
+	defaultSessions      = 4096
 	maxSessionsPerSource = 16
 	// maxSessionMessage bounds a WebSocket message from a page: a Noise
 	// message and its length, with room to spare.
@@ -90,7 +90,14 @@ func (r *router) serveSession(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	r.mu.Lock()
+	if r.isOverloaded() {
+		r.mu.Unlock()
+		w.Header().Set("Retry-After", "60")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
 	if !r.sessionRate.allowAttempt(ip, time.Now()) {
+		r.refused.Source++
 		r.mu.Unlock()
 		w.Header().Set("Retry-After", "60")
 		w.WriteHeader(http.StatusTooManyRequests)
@@ -106,7 +113,14 @@ func (r *router) serveSession(w http.ResponseWriter, req *http.Request) {
 	switch {
 	case target == nil || !target.sessions:
 		status = http.StatusNotFound
-	case r.sessions >= maxSessions || (!r.unlimitedSources && r.sessionsBy[source] >= maxSessionsPerSource) || target.carried >= protocol.MaxSessions:
+	case r.sessions >= r.limits.Sessions:
+		r.refused.Sessions++
+		status = http.StatusTooManyRequests
+	case !r.unlimitedSources && r.sessionsBy[source] >= maxSessionsPerSource:
+		r.refused.Source++
+		status = http.StatusTooManyRequests
+	case target.carried >= protocol.MaxSessions:
+		r.refused.ConnectorSessions++
 		status = http.StatusTooManyRequests
 	default:
 		r.sessions++

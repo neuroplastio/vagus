@@ -44,6 +44,9 @@ func (r *router) serveStatement(w http.ResponseWriter, req *http.Request) {
 	}
 	r.mu.Lock()
 	allowed := r.statementRate.allowAttempt(addr.Addr().Unmap(), time.Now())
+	if !allowed {
+		r.refused.Source++
+	}
 	target := r.endpoints[id]
 	r.mu.Unlock()
 	if !allowed {

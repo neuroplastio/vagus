@@ -93,4 +93,4 @@ invitation, err := handoff.Offer(ctx, client, origin, route)
 route, err := handoff.Resolve(ctx, client, origin, invitation)
 ```
 
-Set a deadline on `ctx`. Passing a `nil` client uses `http.DefaultClient`. Read `origin` from trusted configuration, never from the invitation URL. To mount handoff inside your own HTTPS server, register `handoff.NewServer()` at `handoff.Path`. Embedded relays enable it via `relay.HTTPSOptions.NativeHandoff`.
+Set a deadline on `ctx`. Passing a `nil` client uses `http.DefaultClient`. Read `origin` from trusted configuration, never from the invitation URL. To mount handoff inside your own HTTPS server, register `handoff.NewServer()` at `handoff.Path`. Embedded relays enable it via `relay.Options.NativeHandoff`, with `relay.Options.HTTPS` set.

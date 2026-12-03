@@ -216,45 +216,53 @@ type Admission struct {
     Verify            func(ctx context.Context, origin, endpoint, token string, ip netip.Addr) bool
 }
 
+type Options struct {
+    HTTPS                  net.Listener // statements and the services below; nil for QUIC alone
+    Admission              *Admission   // ticket-only routing when set; needs HTTPS
+    NativeHandoff          bool         // needs HTTPS
+    DisablePerSourceLimits bool         // load tests only
+    Limits                 Limits
+    Overloaded             func() bool  // true turns new work away
+    Report                 func(Load)   // once a minute, and once when Serve returns
+}
+
+type Limits struct {
+    Connectors int // 0: 1,024
+    Routes     int // 0: 1,024
+    Sessions   int // 0: 4,096
+}
+
+type Load struct {
+    Connectors, Routes, Sessions int // held at the report
+    Refused                      Refused
+}
+
+type Refused struct { // since the last report
+    Connectors, Routes, Sessions int // at Limits
+    Tickets                      int // the ticket table was full
+    ConnectorSessions            int // the connector carried protocol.MaxSessions
+    Source                       int // a source past its own limits
+    Overloaded                   int // while Overloaded said so
+}
+
 func Serve(
     ctx context.Context,
     public *net.UDPConn,
     controlSocket net.PacketConn,
     domain string,
     certificate tls.Certificate,
-) error
-
-func ServeAdmitted(
-    ctx context.Context,
-    public *net.UDPConn,
-    control net.PacketConn,
-    domain string,
-    cert tls.Certificate,
-    https net.Listener,
-    policy Admission,
-) error
-
-type HTTPSOptions struct {
-    Admission     *Admission // ticket-only routing when set
-    NativeHandoff bool
-}
-
-func ServeHTTPS(
-    ctx context.Context,
-    public *net.UDPConn,
-    control net.PacketConn,
-    domain string,
-    cert tls.Certificate,
-    https net.Listener,
-    options HTTPSOptions,
+    options Options,
 ) error
 
 const StatementPath = "/v1/statements/"
 ```
 
-To serve route statements, browser admission, native handoff, or any combination on one HTTPS listener, call `relay.ServeHTTPS` with a TCP `net.Listener` and `relay.HTTPSOptions` (`Admission`, `NativeHandoff`). `ServeHTTPS` always serves route statements at `/v1/statements/<route-id>`.
+The zero `Options` runs the QUIC relay alone. To serve route statements, browser admission, native handoff, or any combination on one HTTPS listener, set `Options.HTTPS` to a TCP `net.Listener`. The relay always serves route statements there, at `/v1/statements/<route-id>`. `Serve` returns an error for `Admission` or `NativeHandoff` without `HTTPS`, and for a negative limit.
 
-- **Socket ownership:** The caller creates and closes `public` (client-facing UDP) and `controlSocket` (connector-facing UDP). In `ServeAdmitted` and `ServeHTTPS`, the HTTPS listener closes when the HTTP server stops.
+- **Socket ownership:** The caller creates and closes `public` (client-facing UDP) and `controlSocket` (connector-facing UDP). The HTTPS listener closes when the relay stops.
+- **`Limits`:** The relay-wide caps on connectors, routes and browser sessions held at once; a field left at 0 takes its default. Past one, the relay refuses as it does when full: a connector gets `ErrRelayFull`, a client's Initial is dropped, a session gets `429`.
+- **`Overloaded`:** Called for every new connector, route, ticket and session, from any goroutine, so it must be quick. While it returns true, the relay refuses them: a connector gets `ErrRelayFull`, an Initial is dropped, a ticket or session request gets `503` with `Retry-After: 60`. What it holds carries on, and nothing is spent: a ticket refused this way still opens a session later. `vagus relay` sets it from the memory it uses against `GOMEMLIMIT` ([operations](operations.md#memory-and-capacity)).
+- **`Report`:** Called from the relay's goroutine, so it must return promptly. Each `Load` counts what the relay refused since the one before, each refusal once, under its first reason; a client's retransmitted Initials count again.
 - **`domain`:** Routing DNS suffix without a port. Trailing dots are trimmed. Empty strings or strings containing `:`, `/`, `*`, or spaces return an error.
 - **`certificate`:** TLS 1.3 certificate served on `controlSocket` with ALPN `vagus/1` and on `https` when enabled.
 - **`Admission`:** Enables ticket-only [browser admission](admission.md) for all attached connectors.
@@ -301,7 +309,7 @@ func main() {
 	}
 	defer controlSock.Close()
 
-	if err := relay.Serve(ctx, publicSock, controlSock, "relay.example.com", cert); err != nil && ctx.Err() == nil {
+	if err := relay.Serve(ctx, publicSock, controlSock, "relay.example.com", cert, relay.Options{}); err != nil && ctx.Err() == nil {
 		panic(err)
 	}
 }

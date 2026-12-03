@@ -34,7 +34,7 @@ func TestStatementsAndHeldRoutes(t *testing.T) {
 		t.Fatal(err)
 	}
 	go func() {
-		_ = relay.ServeHTTPS(ctx, public, control, "relay.test", relayCert, ln, relay.HTTPSOptions{})
+		_ = relay.Serve(ctx, public, control, "relay.test", relayCert, relay.Options{HTTPS: ln})
 	}()
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -148,7 +148,7 @@ func TestRelayRefusesForeignStatement(t *testing.T) {
 	defer cancel()
 	public, control := socket(t), socket(t)
 	relayCert, relayRoots := certificate(t, "control.test")
-	go func() { _ = relay.Serve(ctx, public, control, "relay.test", relayCert) }()
+	go func() { _ = relay.Serve(ctx, public, control, "relay.test", relayCert, relay.Options{}) }()
 	pub, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
