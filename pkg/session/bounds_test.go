@@ -35,7 +35,7 @@ func transports(t *testing.T) (*noise.Transport, *noise.Transport) {
 func TestReceiveBufferStaysBounded(t *testing.T) {
 	a, b := net.Pipe()
 	it, rt := transports(t)
-	c, s := newSession(a, it, true, "/"), newSession(b, rt, false, "/")
+	c, s := newSession(a, it, true, "/", nil), newSession(b, rt, false, "/", nil)
 	defer func() { _ = c.Close(); _ = s.Close() }()
 	ctx := context.Background()
 	st, err := c.OpenStream(ctx)
@@ -99,7 +99,7 @@ func (s *stuck) Abort()       { s.once.Do(func() { close(s.aborted) }) }
 func TestCloseDoesNotWaitForAStuckPeer(t *testing.T) {
 	it, _ := transports(t)
 	rw := &stuck{aborted: make(chan struct{})}
-	s := newSession(rw, it, true, "/")
+	s := newSession(rw, it, true, "/", nil)
 	opened := make(chan error, 1)
 	go func() {
 		_, err := s.OpenStream(context.Background())
@@ -135,7 +135,7 @@ func TestCloseDoesNotWaitForAStuckPeer(t *testing.T) {
 func TestOpenStreamHonoursItsContext(t *testing.T) {
 	it, _ := transports(t)
 	rw := &stuck{aborted: make(chan struct{})}
-	s := newSession(rw, it, true, "/")
+	s := newSession(rw, it, true, "/", nil)
 	defer func() { _ = s.Close() }()
 	go func() { _, _ = s.OpenStream(context.Background()) }()
 	time.Sleep(50 * time.Millisecond)

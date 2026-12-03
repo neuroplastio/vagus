@@ -1,14 +1,4 @@
-// Package session runs streams over one byte stream, end to end encrypted
-// with Noise NK: what a browser gets through a relay's WebSocket when it
-// can't use WebTransport. A session has a path, as a WebTransport session
-// has, and bidirectional streams with flow control and half-close.
-//
-// The byte stream carries Noise messages, each after its length in two bytes.
-// The relay that carries them sees their sizes and timing, nothing else.
-//
-// A Session reads its byte stream on a goroutine of its own until it ends,
-// and writes a keepalive when it has written nothing for 30 seconds. It
-// builds with TinyGo.
+// Package session multiplexes flow-controlled bidirectional streams over a Noise NK byte stream.
 package session
 
 import (
@@ -27,54 +17,31 @@ import (
 )
 
 const (
-	// MaxStreams bounds the streams each side may have open at once.
-	MaxStreams = 128
-	// AcceptBacklog bounds the peer's streams waiting for AcceptStream; the
-	// session refuses one past it with CodeRefused.
+	MaxStreams    = 128
 	AcceptBacklog = 32
-	// StreamWindow is how many bytes a stream may receive ahead of its
-	// reader, and SessionWindow how many all its streams may together.
 	StreamWindow  = 256 << 10
 	SessionWindow = 1 << 20
-	// MaxPath bounds a session's path.
-	MaxPath = 1024
-	// MaxReason bounds the reason a session is closed with.
-	MaxReason = 256
+	MaxPath       = 1024
+	MaxReason     = 256
 
-	maxChunk = 16 << 10
-	// recordBufSize fits a full data frame (type + stream ID + maxChunk),
-	// Noise authentication tag, and 2-byte length prefix without reallocating.
-	// Incoming records larger than this grow on demand up to noise.MaxMessage.
+	maxChunk      = 16 << 10
 	recordBufSize = 2 + 1 + 4 + maxChunk + noise.Overhead
-	// maxPending bounds the control frames waiting while the byte stream is
-	// busy: credit, refusals and keepalives the read loop can't wait to
-	// write.
-	maxPending = 256
-	// keepAlive is how long a session goes without writing before it writes
-	// a ping, so whatever carries it can tell idle from abandoned.
-	keepAlive = 30 * time.Second
-	// closeGrace is how long a close waits for a write in progress before it
-	// aborts the byte stream.
-	closeGrace = time.Second
+	maxPending    = 256
+	keepAlive     = 30 * time.Second
+	closeGrace    = time.Second
 )
 
-// The codes a session closes, resets or stops with.
 const (
-	// CodeProtocol: the peer broke the protocol.
 	CodeProtocol = 0x01
-	// CodeBusy: the service has no room for another session.
-	CodeBusy = 0x42
-	// CodeRefused: the session has no room for another stream.
-	CodeRefused = 0x52
+	CodeBusy     = 0x42
+	CodeRefused  = 0x52
 )
 
 var (
-	// ErrTooManyStreams is OpenStream's error when MaxStreams are open.
 	ErrTooManyStreams = errors.New("session: too many open streams")
 	errProtocol       = errors.New("session: protocol violation")
 )
 
-// Error is why a session ended: its peer's close, or one of its own.
 type Error struct {
 	Code   uint32
 	Reason string
@@ -89,8 +56,6 @@ func (e *Error) Error() string {
 	return fmt.Sprintf("session: closed by %s: %d %s", who, e.Code, e.Reason)
 }
 
-// StreamError is a stream's error when its peer reset it (on Read) or
-// stopped reading it (Stopped, on Write).
 type StreamError struct {
 	Code    uint32
 	Remote  bool
@@ -104,10 +69,7 @@ func (e *StreamError) Error() string {
 	return fmt.Sprintf("session: stream reset with code %d", e.Code)
 }
 
-// An Aborter is a byte stream that can be torn down at once, even while a
-// Write is blocked in it: a session that must end without waiting calls
-// Abort instead of Close. Close on such a stream need not be safe
-// concurrently with Write; the session never does that.
+// Aborter is optionally implemented by a transport that can abort blocked writes immediately.
 type Aborter interface {
 	Abort()
 }
@@ -120,15 +82,12 @@ func abort(rw io.Closer) {
 	_ = rw.Close()
 }
 
-// Session is one end of a session.
 type Session struct {
 	rw     io.ReadWriteCloser
 	t      *noise.Transport
 	client bool
 	path   string
 
-	// wsem is held to seal, whose nonces count up, and to write. Whoever
-	// releases it writes the pending control frames first.
 	wsem      chan struct{}
 	plain     []byte
 	rec       []byte
@@ -140,24 +99,20 @@ type Session struct {
 	mu         sync.Mutex
 	pending    []msgControl
 	streams    map[uint32]*Stream
-	nextID     uint32 // the next ID this side opens
-	lastPeerID uint32 // the highest ID the peer has opened
-	ownOpen    int    // this side's streams open
+	nextID     uint32
+	lastPeerID uint32
+	ownOpen    int
 	accept     chan *Stream
-	sendCredit int64 // bytes this side may still send on the session
-	recvTotal  int64 // bytes received on the session
-	recvLimit  int64 // bytes the session may receive before more credit
-	recvUnack  int64 // bytes read since the last session credit
+	sendCredit int64
+	recvTotal  int64
+	recvLimit  int64
+	recvUnack  int64
 	wake       notify
 	done       chan struct{}
 	err        error
 }
 
-func newSession(rw io.ReadWriteCloser, t *noise.Transport, client bool, path string) *Session {
-	return newSessionWithBuf(rw, t, client, path, nil)
-}
-
-func newSessionWithBuf(rw io.ReadWriteCloser, t *noise.Transport, client bool, path string, readBuf []byte) *Session {
+func newSession(rw io.ReadWriteCloser, t *noise.Transport, client bool, path string, readBuf []byte) *Session {
 	if cap(readBuf) < recordBufSize {
 		readBuf = make([]byte, recordBufSize)
 	}
@@ -179,8 +134,6 @@ func newSessionWithBuf(rw io.ReadWriteCloser, t *noise.Transport, client bool, p
 	if client {
 		s.nextID = 1
 	}
-	// Each control frame is encoded whole before it is sealed, so the
-	// session keeps one encoder over a buffer it reuses.
 	s.enc = msgp.NewWriterSize(&s.ctl, 256)
 	s.lastWrite.Store(time.Now().UnixNano())
 	s.keepalive = time.AfterFunc(keepAlive, s.ping)
@@ -188,25 +141,19 @@ func newSessionWithBuf(rw io.ReadWriteCloser, t *noise.Transport, client bool, p
 	return s
 }
 
-// Path is the path the initiator asked for.
-func (s *Session) Path() string { return s.path }
-
-// Done is closed when the session ends.
+func (s *Session) Path() string          { return s.path }
 func (s *Session) Done() <-chan struct{} { return s.done }
 
-// Err is why the session ended, or nil while it runs.
 func (s *Session) Err() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.err
 }
 
-// Close ends the session with code 0.
+func (s *Session) closed() bool { return s.err != nil }
+
 func (s *Session) Close() error { return s.CloseWithError(0, "") }
 
-// CloseWithError tells the peer why the session ends, then ends it: every
-// stream's Read and Write fail. It waits at most a second for a write in
-// progress.
 func (s *Session) CloseWithError(code uint32, reason string) error {
 	if len(reason) > MaxReason {
 		reason = reason[:MaxReason]
@@ -215,13 +162,10 @@ func (s *Session) CloseWithError(code uint32, reason string) error {
 	return nil
 }
 
-// closeWith ends the session with cause, telling the peer code and reason.
 func (s *Session) closeWith(code uint32, reason string, cause error) {
 	if !s.markEnded(cause) {
 		return
 	}
-	// A write blocked in the byte stream holds wsem: abort it, unless the
-	// close is written first.
 	timer := time.AfterFunc(closeGrace, func() { abort(s.rw) })
 	s.wsem <- struct{}{}
 	_ = s.controlLocked(&msgControl{Kind: kindClose, Code: code, Reason: reason}, true)
@@ -231,8 +175,6 @@ func (s *Session) closeWith(code uint32, reason string, cause error) {
 	<-s.wsem
 }
 
-// end ends the session with err; the byte stream closes gracefully unless a
-// write is blocked in it.
 func (s *Session) end(err error) {
 	if !s.markEnded(err) {
 		return
@@ -248,15 +190,12 @@ func (s *Session) end(err error) {
 	}
 }
 
-// fail ends the session with err at once, from inside a write.
 func (s *Session) fail(err error) {
 	if s.markEnded(err) {
 		abort(s.rw)
 	}
 }
 
-// markEnded records err as why the session ended and wakes every waiter, if
-// it hadn't ended.
 func (s *Session) markEnded(err error) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -274,24 +213,18 @@ func (s *Session) markEnded(err error) bool {
 	return true
 }
 
-// broadcast wakes every writer waiting for credit. s.mu is held.
 func (s *Session) broadcast() { s.wake.signal() }
 
-// OpenStream opens a stream the peer will accept.
 func (s *Session) OpenStream(ctx context.Context) (*Stream, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	// The peer takes streams in order of their IDs, so a stream's ID is
-	// chosen and its open written under one hold of wsem.
 	select {
 	case s.wsem <- struct{}{}:
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	case <-s.done:
-		s.mu.Lock()
-		defer s.mu.Unlock()
-		return nil, s.err
+		return nil, s.Err()
 	}
 	defer s.unlockW()
 	s.mu.Lock()
@@ -315,7 +248,6 @@ func (s *Session) OpenStream(ctx context.Context) (*Stream, error) {
 	return st, nil
 }
 
-// AcceptStream waits for the peer's next stream.
 func (s *Session) AcceptStream(ctx context.Context) (*Stream, error) {
 	select {
 	case st := <-s.accept:
@@ -343,8 +275,6 @@ func (s *Session) tryLockW() bool {
 	}
 }
 
-// unlockW writes the pending control frames and releases wsem. A frame
-// queued as it releases is written by whoever holds it next, or here.
 func (s *Session) unlockW() {
 	for {
 		s.mu.Lock()
@@ -366,16 +296,12 @@ func (s *Session) unlockW() {
 	}
 }
 
-// writeControl writes m, waiting for the byte stream.
 func (s *Session) writeControl(m *msgControl) error {
 	s.lockW()
 	defer s.unlockW()
 	return s.controlLocked(m, false)
 }
 
-// queueControl writes m now if the byte stream is free, and otherwise leaves
-// it to whoever holds it, so the caller never waits on a peer that doesn't
-// read.
 func (s *Session) queueControl(m msgControl) error {
 	if s.tryLockW() {
 		err := s.controlLocked(&m, false)
@@ -383,7 +309,7 @@ func (s *Session) queueControl(m msgControl) error {
 		return err
 	}
 	s.mu.Lock()
-	if s.err != nil {
+	if s.closed() {
 		s.mu.Unlock()
 		return nil
 	}
@@ -399,8 +325,6 @@ func (s *Session) queueControl(m msgControl) error {
 	return nil
 }
 
-// controlLocked writes m; a close goes out after the session has ended.
-// wsem is held.
 func (s *Session) controlLocked(m *msgControl, closing bool) error {
 	s.ctl.Reset()
 	if err := m.EncodeMsg(s.enc); err != nil {
@@ -421,7 +345,6 @@ func (s *Session) writeData(id uint32, p []byte) error {
 	return s.writeLocked(false)
 }
 
-// writeLocked seals s.plain and writes it after its length. wsem is held.
 func (s *Session) writeLocked(closing bool) error {
 	if !closing {
 		select {
@@ -445,8 +368,6 @@ func (s *Session) writeLocked(closing bool) error {
 	return nil
 }
 
-// ping writes a keepalive when the session has written nothing for
-// keepAlive.
 func (s *Session) ping() {
 	select {
 	case <-s.done:
@@ -461,7 +382,6 @@ func (s *Session) ping() {
 		}
 		idle = 0
 	}
-	// Under s.mu, so a session that ends meanwhile isn't kept alive.
 	s.mu.Lock()
 	if s.err == nil {
 		s.keepalive.Reset(keepAlive - idle)
@@ -499,8 +419,6 @@ func (s *Session) readLoop(buf []byte) {
 	}
 }
 
-// readRecord reads one length-prefixed record into buf, growing buf on demand
-// up to noise.MaxMessage (the uint16 wire bound).
 func readRecord(r io.Reader, buf []byte) ([]byte, []byte, error) {
 	if cap(buf) < 2 {
 		buf = make([]byte, 2)
@@ -523,7 +441,6 @@ func readRecord(r io.Reader, buf []byte) ([]byte, []byte, error) {
 	return rec, buf, nil
 }
 
-// writeRecord writes msg after its length.
 func writeRecord(w io.Writer, msg []byte) error {
 	b := make([]byte, 2+len(msg))
 	binary.BigEndian.PutUint16(b, uint16(len(msg)))
@@ -554,11 +471,8 @@ func (s *Session) dispatch(frame []byte, br *bytes.Reader, dec *msgp.Reader) err
 	return errProtocol
 }
 
-// peerOwns reports whether id is one the peer opens.
 func (s *Session) peerOwns(id uint32) bool { return (id%2 == 1) != s.client }
 
-// lookup is the stream id names, nil for one that has ended, or an error for
-// one that was never opened. s.mu is held.
 func (s *Session) lookup(id uint32) (*Stream, error) {
 	if st := s.streams[id]; st != nil {
 		return st, nil
@@ -584,7 +498,6 @@ func (s *Session) receive(id uint32, p []byte) error {
 		s.mu.Unlock()
 		return err
 	case st == nil || st.stopped || st.resetErr != nil:
-		// Nobody will read it: the session's credit comes back at once.
 		credit = s.consumed(n)
 	default:
 		if st.finRecv {
@@ -596,8 +509,6 @@ func (s *Session) receive(id uint32, p []byte) error {
 			s.mu.Unlock()
 			return fmt.Errorf("%w: past the stream's window", errProtocol)
 		}
-		// What was read is dropped before the buffer grows, so it holds
-		// at most a window and a frame.
 		if st.off > 0 && st.off >= len(st.buf)/2 {
 			st.buf = st.buf[:copy(st.buf, st.buf[st.off:])]
 			st.off = 0
@@ -612,8 +523,6 @@ func (s *Session) receive(id uint32, p []byte) error {
 	return nil
 }
 
-// consumed counts n bytes the session no longer holds, and returns the
-// credit to grant the peer, if it is time to. s.mu is held.
 func (s *Session) consumed(n int64) int64 {
 	s.recvUnack += n
 	if s.recvUnack < SessionWindow/4 {
@@ -697,7 +606,6 @@ func (s *Session) control(m *msgControl) error {
 
 var errRefused = errors.New("refused")
 
-// opened takes the peer's new stream id. s.mu is held.
 func (s *Session) opened(id uint32) error {
 	if !s.peerOwns(id) || id <= s.lastPeerID {
 		return fmt.Errorf("%w: stream %d opened out of order", errProtocol, id)
@@ -722,11 +630,8 @@ func (s *Session) opened(id uint32) error {
 	}
 }
 
-// forget drops st once neither side will send on it again. s.mu is held.
 func (s *Session) forget(st *Stream) {
-	writeDone := st.finSent || st.resetSent || st.writeErr != nil
-	readDone := st.stopped || st.resetErr != nil || (st.finRecv && st.off == len(st.buf))
-	if !writeDone || !readDone || s.streams[st.id] != st {
+	if !st.writeDone() || !st.readDone() || s.streams[st.id] != st {
 		return
 	}
 	delete(s.streams, st.id)

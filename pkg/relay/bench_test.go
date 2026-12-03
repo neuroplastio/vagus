@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
@@ -104,7 +105,7 @@ func benchEncryptInitial(b *testing.B, version quic.Version, dcid []byte, pn uin
 	iv[len(iv)-1] ^= byte(pn)
 	ct := aead.Seal(nil, iv, payload, hdr)
 
-	pkt := append(hdr, ct...)
+	pkt := append(bytes.Clone(hdr), ct...)
 	hp, _ := aes.NewCipher(testLabel(secret, format.labelPrefix+"hp", 16))
 	var mask [16]byte
 	hp.Encrypt(mask[:], pkt[pnOffset+4:pnOffset+20])
@@ -392,7 +393,7 @@ func BenchmarkAdmissionServeHTTP(b *testing.B) {
 		issuer:    i,
 		endpoints: map[string]*connector{id: new(connector)},
 	}
-	req := httptest.NewRequest(http.MethodPost, "/v1/routes/"+id, nil)
+	req := httptest.NewRequest(http.MethodPost, "/v1/routes/"+id, http.NoBody)
 	req.RemoteAddr = "192.0.2.1:4321"
 	req.Header.Set("Origin", origin)
 	req.Header.Set("Sec-Fetch-Mode", "cors")

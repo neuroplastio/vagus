@@ -2,7 +2,6 @@ package handoff
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"net/http"
 	"net/http/httptest"
@@ -18,26 +17,25 @@ func TestNativeRoundTrip(t *testing.T) {
 	}
 	start := time.Now()
 	server.now = func() time.Time { return start }
-	// Observe only the sizes: neither request may carry a route or ciphertext.
 	sizes := make(chan int64, 4)
 	h := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { sizes <- r.ContentLength; server.ServeHTTP(w, r) }))
 	defer h.Close()
 	route := "tc:YWJj"
-	offer, err := Offer(context.Background(), h.Client(), h.URL, route)
+	offer, err := Offer(t.Context(), h.Client(), h.URL, route)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if strings.Contains(offer, route) {
 		t.Fatal("plaintext route in invitation")
 	}
-	got, err := Resolve(context.Background(), h.Client(), h.URL, offer)
+	got, err := Resolve(t.Context(), h.Client(), h.URL, offer)
 	if err != nil || got != route {
 		t.Fatalf("round trip: %v", err)
 	}
 	if <-sizes != 0 || <-sizes != ticketSize {
 		t.Fatal("unexpected request size")
 	}
-	if _, err := Resolve(context.Background(), h.Client(), "https://other.invalid", offer); err == nil {
+	if _, err := Resolve(t.Context(), h.Client(), "https://other.invalid", offer); err == nil {
 		t.Fatal("accepted other issuer")
 	}
 	expired := *server
@@ -47,7 +45,7 @@ func TestNativeRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest("POST", Path, bytes.NewReader(blob[:ticketSize]))
+	req := httptest.NewRequest(http.MethodPost, Path, bytes.NewReader(blob[:ticketSize]))
 	req.Header.Set("Content-Type", "application/octet-stream")
 	rec := httptest.NewRecorder()
 	expired.ServeHTTP(rec, req)

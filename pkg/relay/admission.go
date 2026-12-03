@@ -19,39 +19,19 @@ import (
 	"neuroplast.io/vagus/pkg/pin"
 )
 
-// StatementHeader carries the route's statement, in standard base64, beside
-// a ticket the relay issues, when the route has published one.
-const StatementHeader = "Vagus-Statement"
+const (
+	StatementHeader      = "Vagus-Statement"
+	AdmissionContentType = "application/vnd.vagus.admission+msgpack"
+	ClearanceKeyHeader   = "Vagus-Clearance-Key"
+	ClearanceHeader      = "Vagus-Clearance"
+)
 
-// AdmissionContentType is the media type of a request for a ticket with a route's
-// pass: its body is pin.SignAdmission's, and the relay asks no challenge.
-const AdmissionContentType = "application/vnd.vagus.admission+msgpack"
-
-// Admission configures the public HTTPS route issuer. The TCP listener and the
-// public UDP socket must see the same client IP. The relay terminates HTTPS
-// with its own certificate. Backend QUIC stays end to end.
 type Admission struct {
 	Origins           []string
-	AttemptsPerMinute int // per IPv4 address or IPv6 /64; zero selects 30
-	// Verify optionally requires an application-supplied challenge. It runs
-	// after rate limiting and before issuance. Origin is an allowed origin.
-	Verify func(ctx context.Context, origin, endpoint, token string, ip netip.Addr) bool
-	// ClearanceLifetime is how long a clearance lasts, when Verify asks a
-	// challenge: after a page passes it with a key in ClearanceKeyHeader,
-	// the relay answers with a clearance for that key and origin, which
-	// skips the challenge as a route's pass does, at this relay and until
-	// the relay restarts. Zero selects 12 hours, a negative lifetime issues
-	// none, and it may not pass pin.MaxPassLifetime.
+	AttemptsPerMinute int
+	Verify            func(ctx context.Context, origin, endpoint, token string, ip netip.Addr) bool
 	ClearanceLifetime time.Duration
 }
-
-// ClearanceKeyHeader carries a page's Ed25519 public key, in standard
-// base64, with a challenge: the relay answers with a clearance for it in
-// ClearanceHeader.
-const (
-	ClearanceKeyHeader = "Vagus-Clearance-Key"
-	ClearanceHeader    = "Vagus-Clearance"
-)
 
 type ticket struct {
 	ip       netip.Addr
@@ -67,21 +47,13 @@ type window struct {
 }
 
 const (
-	maxRateBuckets      = 4096
-	maxIPv6SubnetsPer48 = 32
-	// passesPerMinute is each pass client key's allowance of requests, and
-	// maxPassClients the client keys the relay tracks at once, of which one
-	// route's passes, or one origin's clearances, may hold
-	// maxPassClientsPerRoute: whoever mints passes or clearances for
-	// throwaway keys fills its own share, not the table.
+	maxRateBuckets         = 4096
+	maxIPv6SubnetsPer48    = 32
 	passesPerMinute        = 10
 	maxPassClients         = 4096
 	maxPassClientsPerRoute = 1024
 )
 
-// passUse is one pass client key's requests: those in the current minute,
-// and the times it signed, each refused again until it is too old to be
-// taken anyway.
 type passUse struct {
 	share string
 	count int
@@ -92,23 +64,17 @@ type passUse struct {
 type issuer struct {
 	Admission
 	limiter
-	origins map[string]bool
-	tickets map[string]ticket
-	waiting map[netip.Addr]int
-	checks  chan struct{}
-	passes  map[[32]byte]*passUse
-	// passRoutes counts the client keys in passes by share: a route's, for
-	// its passes, or an origin's, for clearances.
+	origins    map[string]bool
+	tickets    map[string]ticket
+	waiting    map[netip.Addr]int
+	checks     chan struct{}
+	passes     map[[32]byte]*passUse
 	passRoutes map[string]int
-	// clearer seals clearances, nil when the relay issues none.
-	clearer *pin.Clearer
+	clearer    *pin.Clearer
 }
 
-// limiter allows each source (an IPv4 address or IPv6 /64) perMinute
-// attempts a minute, in a table of at most maxRateBuckets sources.
 type limiter struct {
 	perMinute int
-	// unlimited allows every attempt and keeps no table.
 	unlimited bool
 	rates     map[netip.Prefix]*window
 	rateOrder *list.List
@@ -281,7 +247,8 @@ func (i *issuer) expire(now time.Time) {
 		u.expire(now)
 		if len(u.seen) == 0 && !now.Before(u.end) {
 			delete(i.passes, k)
-			if i.passRoutes[u.share]--; i.passRoutes[u.share] <= 0 {
+			i.passRoutes[u.share]--
+			if i.passRoutes[u.share] <= 0 {
 				delete(i.passRoutes, u.share)
 			}
 		}
@@ -296,11 +263,6 @@ func (u *passUse) expire(now time.Time) {
 	}
 }
 
-// usePass takes a request client signed at at, counted in share:
-// http.StatusOK, or StatusUnauthorized for a replay, or
-// StatusTooManyRequests past the client's allowance, its share or
-// the table's, until the relay's periodic expiry frees room. i is under the
-// router's lock.
 func (i *issuer) usePass(share string, client []byte, at, now time.Time) int {
 	k := [32]byte(client)
 	u := i.passes[k]
@@ -323,8 +285,6 @@ func (i *issuer) usePass(share string, client []byte, at, now time.Time) int {
 		return http.StatusTooManyRequests
 	}
 	u.count++
-	// A request signed at at is taken through at+AdmissionSkew, so it is
-	// remembered past then; the allowance bounds how many there are.
 	u.seen[at.UnixMilli()] = at.Add(pin.AdmissionSkew + time.Millisecond)
 	return http.StatusOK
 }
@@ -396,10 +356,6 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
-	// A request with a pass skips the challenge: the pass must be the
-	// route's, valid, and the request signed by its client for this relay,
-	// now, once. One that fails is refused, not challenged; the page asks
-	// again with the challenge.
 	passed := false
 	if media, _, _ := mime.ParseMediaType(req.Header.Get("Content-Type")); media == AdmissionContentType {
 		body, err := io.ReadAll(io.LimitReader(req.Body, pin.MaxAdmission+1))
@@ -416,9 +372,6 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		now := time.Now()
-		// A route's pass counts against the route's share of the table, and
-		// a clearance, which any route at this relay takes, against its
-		// origin's.
 		share := "route " + id
 		p, at, err := pin.VerifyAdmission(body, id+r.suffix, now)
 		if err != nil && i.clearer != nil {
@@ -426,7 +379,6 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 			share = "origin " + origin
 		}
 		if err != nil {
-			// The page reads the relay's Date to correct a skewed clock.
 			w.Header().Set("Access-Control-Expose-Headers", "Date")
 			w.WriteHeader(http.StatusUnauthorized)
 			return
@@ -443,7 +395,6 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		}
 		passed = true
 	}
-	// A page that passes the challenge may ask for a clearance for its key.
 	var clearFor []byte
 	if h := req.Header.Get(ClearanceKeyHeader); h != "" && !passed && i.clearer != nil {
 		k, err := base64.StdEncoding.DecodeString(h)
@@ -456,7 +407,7 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	var token string
 	if i.Verify != nil && !passed {
 		token = req.Header.Get("Vagus-Challenge")
-		if len(token) == 0 || len(token) > 2048 {
+		if token == "" || len(token) > 2048 {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
@@ -507,8 +458,6 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	r.mu.Unlock()
 	w.Header().Set("Content-Type", "text/plain")
 	if status == http.StatusCreated {
-		// The route's statement comes with its ticket, so a page needn't
-		// fetch it first.
 		var exposed []string
 		if st := target.statement.Load(); st != nil {
 			w.Header().Set(StatementHeader, base64.StdEncoding.EncodeToString(*st))

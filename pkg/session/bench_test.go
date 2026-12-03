@@ -27,8 +27,8 @@ type memHalf struct {
 	closed bool
 }
 
-func newMemHalf(cap int) *memHalf {
-	h := &memHalf{buf: make([]byte, 0, cap)}
+func newMemHalf(size int) *memHalf {
+	h := &memHalf{buf: make([]byte, 0, size)}
 	h.cond = sync.NewCond(&h.mu)
 	return h
 }

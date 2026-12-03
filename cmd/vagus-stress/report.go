@@ -6,6 +6,7 @@ import (
 	"maps"
 	"math/rand/v2"
 	"os"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -13,44 +14,30 @@ import (
 	"time"
 )
 
-// result is one step's measurement. Fields that don't apply to a test stay
-// zero and are left out.
 type result struct {
-	Test     string         `json:"test"`
-	Load     int            `json:"load"`
-	Unit     string         `json:"unit"`
-	Seconds  float64        `json:"seconds"`
-	Attempts int            `json:"attempts,omitempty"`
-	Failures int            `json:"failures,omitempty"`
-	Reasons  map[string]int `json:"failure_reasons,omitempty"`
-	// Rate is what the step achieved each second: sessions opened, sessions
-	// completed or packets delivered.
-	Rate float64 `json:"rate,omitempty"`
-	// Sent is the packets this program sent each second.
-	Sent float64 `json:"sent_per_s,omitempty"`
-	// MBps is the bytes each way through sessions, or of delivered packets,
-	// in MB a second.
-	MBps float64 `json:"mb_per_s,omitempty"`
-	// Lost is the fraction of packets sent that didn't arrive.
-	Lost float64 `json:"lost,omitempty"`
-	// Echoed is the fraction of packets sent that came back, with -echo.
-	Echoed float64 `json:"echoed,omitempty"`
-	Held   int     `json:"held,omitempty"`
-	// The latency of what the test times: opening a session, a session's
-	// whole life, or a ticket.
-	LatencyOf string  `json:"latency_of,omitempty"`
-	P50ms     float64 `json:"p50_ms,omitempty"`
-	P99ms     float64 `json:"p99_ms,omitempty"`
-	Maxms     float64 `json:"max_ms,omitempty"`
-	// The probe's 1 KiB round trips through a session of its own, while
-	// the step runs.
-	RTTP50ms float64 `json:"rtt_p50_ms,omitempty"`
-	RTTP99ms float64 `json:"rtt_p99_ms,omitempty"`
-	// LoadCPU is this program's CPU, in percent of one core, of LoadCores.
-	LoadCPU   float64  `json:"load_cpu_pct"`
-	LoadCores int      `json:"load_cores"`
-	Relay     *vmUsage `json:"relay_vm,omitempty"`
-	Stopped   string   `json:"stopped,omitempty"`
+	Test      string         `json:"test"`
+	Load      int            `json:"load"`
+	Unit      string         `json:"unit"`
+	Seconds   float64        `json:"seconds"`
+	Attempts  int            `json:"attempts,omitempty"`
+	Failures  int            `json:"failures,omitempty"`
+	Reasons   map[string]int `json:"failure_reasons,omitempty"`
+	Rate      float64        `json:"rate,omitempty"`
+	Sent      float64        `json:"sent_per_s,omitempty"`
+	MBps      float64        `json:"mb_per_s,omitempty"`
+	Lost      float64        `json:"lost,omitempty"`
+	Echoed    float64        `json:"echoed,omitempty"`
+	Held      int            `json:"held,omitempty"`
+	LatencyOf string         `json:"latency_of,omitempty"`
+	P50ms     float64        `json:"p50_ms,omitempty"`
+	P99ms     float64        `json:"p99_ms,omitempty"`
+	Maxms     float64        `json:"max_ms,omitempty"`
+	RTTP50ms  float64        `json:"rtt_p50_ms,omitempty"`
+	RTTP99ms  float64        `json:"rtt_p99_ms,omitempty"`
+	LoadCPU   float64        `json:"load_cpu_pct"`
+	LoadCores int            `json:"load_cores"`
+	Relay     *vmUsage       `json:"relay_vm,omitempty"`
+	Stopped   string         `json:"stopped,omitempty"`
 }
 
 var printMu sync.Mutex
@@ -112,8 +99,6 @@ func report(cfg *config, r *result) {
 	fmt.Fprintln(os.Stderr, b.String())
 }
 
-// latencies collects durations, keeping at most a fixed number, chosen
-// evenly once there are more.
 type latencies struct {
 	mu   sync.Mutex
 	all  []time.Duration
@@ -141,7 +126,6 @@ func (l *latencies) take() []time.Duration {
 	return all
 }
 
-// fill sets the result's percentiles from durations.
 func fill(r *result, of string, d []time.Duration) {
 	if len(d) == 0 {
 		return
@@ -153,14 +137,12 @@ func fill(r *result, of string, d []time.Duration) {
 	r.LatencyOf, r.P50ms, r.P99ms, r.Maxms = of, ms(0.5), ms(0.99), float64(d[len(d)-1])/float64(time.Millisecond)
 }
 
-// fillRTT sets the result's round trips from the probe's.
 func fillRTT(r *result, d []time.Duration) {
 	var p result
 	fill(&p, "", d)
 	r.RTTP50ms, r.RTTP99ms = p.P50ms, p.P99ms
 }
 
-// reasons counts why attempts failed.
 type reasons struct {
 	mu sync.Mutex
 	m  map[string]int
@@ -185,7 +167,6 @@ func (r *reasons) take() (map[string]int, int) {
 	return m, n
 }
 
-// span is a measured window: its start, and this program's CPU time then.
 type span struct {
 	start time.Time
 	cpu   time.Duration
@@ -193,14 +174,12 @@ type span struct {
 
 func begin() span { return span{start: time.Now(), cpu: cpuTime()} }
 
-// end fills the result's duration, this program's CPU and the relay VM's
-// usage over the window.
 func (s span) end(r *result, w *watch) {
 	now := time.Now()
 	dt := now.Sub(s.start)
 	r.Seconds = dt.Seconds()
 	r.LoadCPU = 100 * float64(cpuTime()-s.cpu) / float64(dt)
-	r.LoadCores = numCPU()
+	r.LoadCores = runtime.NumCPU()
 	if w != nil {
 		r.Relay = w.between(s.start, now)
 	}

@@ -7,18 +7,11 @@ import (
 	"time"
 )
 
-// StatementPath is where the relay's HTTPS listener serves each route's
-// statement: GET StatementPath + <route ID>.
-const StatementPath = "/v1/statements/"
+const (
+	StatementPath       = "/v1/statements/"
+	statementsPerMinute = 120
+)
 
-// statementsPerMinute is each source's allowance of statement reads. A page
-// reads one per dial; the allowance covers a household behind one address.
-const statementsPerMinute = 120
-
-// serveStatement answers GET /v1/statements/<route ID> with the statement the
-// route's endpoint last published. Any page may read it: a statement proves
-// itself, so the relay checks no origin, and it holds nothing a route ID
-// doesn't already name.
 func (r *router) serveStatement(w http.ResponseWriter, req *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Access-Control-Allow-Origin", "*")

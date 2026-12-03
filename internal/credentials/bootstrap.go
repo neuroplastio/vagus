@@ -9,26 +9,20 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
-	"math/big"
 	"net"
 	"os"
 	"path/filepath"
 	"time"
 )
 
-// Bootstrap creates a fresh private directory for a local relay and connector.
-// The self-signed control certificate doubles as the local trust anchor.
 func Bootstrap(ctx context.Context, dir string) (ed25519.PublicKey, error) {
-	if err := os.Mkdir(dir, 0700); err != nil {
+	if err := os.Mkdir(dir, 0o700); err != nil {
 		return nil, err
 	}
 	complete := false
 	defer func() {
 		if !complete {
-			for _, name := range []string{"endpoint.pem", "control.key", "control.pem"} {
-				_ = os.Remove(filepath.Join(dir, name))
-			}
-			_ = os.Remove(dir)
+			_ = os.RemoveAll(dir)
 		}
 	}()
 	key, err := GenerateIdentity(filepath.Join(dir, "endpoint.pem"))
@@ -50,15 +44,8 @@ func writeLocalControlCert(dir string) error {
 	if err != nil {
 		return err
 	}
-	serialLimit := new(big.Int).Lsh(big.NewInt(1), 127)
-	serial, err := rand.Int(rand.Reader, serialLimit)
-	if err != nil {
-		return err
-	}
-	serial.Add(serial, big.NewInt(1))
 	now := time.Now()
 	tmpl := &x509.Certificate{
-		SerialNumber:          serial,
 		Subject:               pkix.Name{CommonName: "localhost"},
 		NotBefore:             now.Add(-time.Minute),
 		NotAfter:              now.Add(7 * 24 * time.Hour),
@@ -77,10 +64,10 @@ func writeLocalControlCert(dir string) error {
 	if err != nil {
 		return err
 	}
-	if err := writePEMFile(filepath.Join(dir, "control.key"), "PRIVATE KEY", keyDER, 0600); err != nil {
+	if err := writePEMFile(filepath.Join(dir, "control.key"), "PRIVATE KEY", keyDER, 0o600); err != nil {
 		return err
 	}
-	return writePEMFile(filepath.Join(dir, "control.pem"), "CERTIFICATE", certDER, 0644)
+	return writePEMFile(filepath.Join(dir, "control.pem"), "CERTIFICATE", certDER, 0o644)
 }
 
 func writePEMFile(path, blockType string, der []byte, mode os.FileMode) error {
@@ -91,6 +78,9 @@ func writePEMFile(path, blockType string, der []byte, mode os.FileMode) error {
 	err = pem.Encode(file, &pem.Block{Type: blockType, Bytes: der})
 	if closeErr := file.Close(); err == nil {
 		err = closeErr
+	}
+	if err != nil {
+		_ = os.Remove(path)
 	}
 	return err
 }

@@ -24,17 +24,21 @@ import (
 )
 
 func main() {
+	os.Exit(runMain())
+}
+
+func runMain() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := run(ctx, os.Args[1:]); err != nil && ctx.Err() == nil && !errors.Is(err, flag.ErrHelp) {
-		fmt.Fprintln(os.Stderr, err)
-		if errors.Is(err, connector.ErrReplaced) {
-			// A supervisor that restarted on this would take the route back
-			// from the other connector, and it back again.
-			os.Exit(3)
-		}
-		os.Exit(1)
+	err := run(ctx, os.Args[1:])
+	if err == nil || ctx.Err() != nil || errors.Is(err, flag.ErrHelp) {
+		return 0
 	}
+	fmt.Fprintln(os.Stderr, err)
+	if errors.Is(err, connector.ErrReplaced) {
+		return 3
+	}
+	return 1
 }
 
 func run(ctx context.Context, args []string) error {
@@ -115,7 +119,8 @@ func runRelay(ctx context.Context, args []string) error {
 	}
 	defer func() { _ = pub.Close() }()
 	growBuffers(pub)
-	ctrl, err := net.ListenPacket("udp", *control)
+	var lc net.ListenConfig
+	ctrl, err := lc.ListenPacket(ctx, "udp", *control)
 	if err != nil {
 		return err
 	}
@@ -164,7 +169,7 @@ func runRelay(ctx context.Context, args []string) error {
 		return errors.New("browser admission settings require -allow-origins")
 	}
 	if *https != "" {
-		tcp, err := net.Listen("tcp", *https)
+		tcp, err := lc.Listen(ctx, "tcp", *https)
 		if err != nil {
 			return err
 		}
@@ -262,10 +267,6 @@ func bootstrap(ctx context.Context, args []string) error {
 	return nil
 }
 
-// udpBuffer is the kernel buffer the relay asks for on each UDP socket, as
-// quic-go does. Linux's default, 208 KiB, holds about 170 full packets: a
-// burst of clients' first flights overflows it before the relay reads them.
-// The kernel caps it at net.core.rmem_max and wmem_max.
 const udpBuffer = 7 << 20
 
 func growBuffers(c *net.UDPConn) {

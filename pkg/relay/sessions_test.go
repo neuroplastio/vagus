@@ -142,7 +142,7 @@ func TestSessionNeedsATicket(t *testing.T) {
 	got := make(chan [2]string, 4)
 	r := startSessions(t, relay.Options{Admission: &relay.Admission{Origins: []string{origin}}}, got)
 	ticket := func() string {
-		req, _ := http.NewRequestWithContext(r.ctx, http.MethodPost, "https://"+r.https+"/v1/routes/"+r.route, nil)
+		req, _ := http.NewRequestWithContext(r.ctx, http.MethodPost, "https://"+r.https+"/v1/routes/"+r.route, http.NoBody)
 		req.Header.Set("Origin", origin)
 		req.Header.Set("Sec-Fetch-Mode", "cors")
 		req.Header.Set("Sec-Fetch-Dest", "empty")
@@ -162,7 +162,7 @@ func TestSessionNeedsATicket(t *testing.T) {
 	}
 	label := ticket()
 	// A request that isn't a WebSocket spends nothing.
-	req, _ := http.NewRequestWithContext(r.ctx, http.MethodGet, "https://"+r.https+relay.SessionPath+label, nil)
+	req, _ := http.NewRequestWithContext(r.ctx, http.MethodGet, "https://"+r.https+relay.SessionPath+label, http.NoBody)
 	req.Header.Set("Origin", origin)
 	if res, err := r.client.Do(req); err != nil || res.StatusCode != http.StatusUpgradeRequired {
 		t.Fatalf("a plain GET: %v %v", res, err)
@@ -307,7 +307,7 @@ func TestDisablePerSourceLimits(t *testing.T) {
 	}()
 	labels := make([]string, 0, 40)
 	for range 40 {
-		req, _ := http.NewRequestWithContext(r.ctx, http.MethodPost, "https://"+r.https+"/v1/routes/"+r.route, nil)
+		req, _ := http.NewRequestWithContext(r.ctx, http.MethodPost, "https://"+r.https+"/v1/routes/"+r.route, http.NoBody)
 		req.Header.Set("Origin", origin)
 		req.Header.Set("Sec-Fetch-Mode", "cors")
 		req.Header.Set("Sec-Fetch-Dest", "empty")

@@ -40,7 +40,7 @@ func TestBootstrap(t *testing.T) {
 	}
 	for _, name := range []string{"", "control.key", "endpoint.pem"} {
 		info, err := os.Stat(filepath.Join(dir, name))
-		if err != nil || info.Mode().Perm()&0077 != 0 {
+		if err != nil || info.Mode().Perm()&0o077 != 0 {
 			t.Fatalf("private permissions for %q: %v, %v", name, info, err)
 		}
 	}

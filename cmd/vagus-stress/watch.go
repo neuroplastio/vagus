@@ -5,17 +5,12 @@ import (
 	"context"
 	"fmt"
 	"os/exec"
-	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
-// sampler runs on the relay's VM, over ssh, and prints a line a second: the
-// relay process's CPU ticks, resident memory and open files, the VM's busy
-// and idle CPU ticks and the share stolen by its hypervisor, its available
-// memory, its network counters outside loopback, and its UDP receive errors.
 const sampler = `pid=%d
 [ "$pid" = 0 ] && pid=$(pgrep -o -x vagus)
 [ -z "$pid" ] && { echo "error=no process named vagus"; exit 1; }
@@ -43,20 +38,13 @@ type sample struct {
 	udpErrors, udpBufDrops float64
 }
 
-// vmUsage is the relay VM's use over a window.
 type vmUsage struct {
-	// ProcessCPU is the relay's CPU in percent of one core, VMCPU the
-	// whole VM's busy time in percent of all of its cores, and StealCPU the
-	// part of VMCPU its hypervisor took, as when a burstable VM is out of
-	// credits.
-	ProcessCPU float64 `json:"process_cpu_pct"`
-	VMCPU      float64 `json:"vm_cpu_pct"`
-	StealCPU   float64 `json:"steal_cpu_pct"`
-	Cores      int     `json:"cores"`
-	RSSMB      float64 `json:"rss_mb"`
-	// AvailableMB is the VM's memory still available at the window's end.
-	AvailableMB float64 `json:"available_mb"`
-	// FDs is the relay's open files, -1 when the ssh user can't see them.
+	ProcessCPU     float64 `json:"process_cpu_pct"`
+	VMCPU          float64 `json:"vm_cpu_pct"`
+	StealCPU       float64 `json:"steal_cpu_pct"`
+	Cores          int     `json:"cores"`
+	RSSMB          float64 `json:"rss_mb"`
+	AvailableMB    float64 `json:"available_mb"`
 	FDs            int     `json:"fds"`
 	RxMbit         float64 `json:"rx_mbit_per_s"`
 	TxMbit         float64 `json:"tx_mbit_per_s"`
@@ -125,22 +113,24 @@ func startWatch(ctx context.Context, destination string, pid int) (*watch, error
 	return w, nil
 }
 
+var sampleFieldCounts = map[string]int{"cpu": 3, "net": 4, "udp": 2}
+
 func parseSample(line string) (sample, string) {
 	s := sample{at: time.Now()}
-	for _, field := range strings.Fields(line) {
+	for field := range strings.FieldsSeq(line) {
 		k, v, _ := strings.Cut(field, "=")
 		if k == "error" {
 			return s, strings.TrimPrefix(line, "error=")
 		}
 		var nums []float64
-		for _, part := range strings.Split(v, ",") {
+		for part := range strings.SplitSeq(v, ",") {
 			n, err := strconv.ParseFloat(part, 64)
 			if err != nil {
 				return s, "unreadable sample: " + line
 			}
 			nums = append(nums, n)
 		}
-		want := map[string]int{"cpu": 3, "net": 4, "udp": 2}[k]
+		want := sampleFieldCounts[k]
 		if want == 0 {
 			want = 1
 		}
@@ -174,10 +164,6 @@ func parseSample(line string) (sample, string) {
 	return s, ""
 }
 
-// between is the VM's use from the last sample before start, or else the
-// first after it, to the last at or before end, nil without two. Starting
-// before start keeps a burst at the window's start, such as dropped
-// packets, in it.
 func (w *watch) between(start, end time.Time) *vmUsage {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -215,5 +201,3 @@ func (w *watch) between(start, end time.Time) *vmUsage {
 	}
 	return v
 }
-
-func numCPU() int { return runtime.NumCPU() }

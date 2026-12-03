@@ -36,7 +36,8 @@ func nativeHandoff(ctx context.Context, args []string) error {
 			return err
 		}
 		s := &http.Server{Handler: h, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 8192}
-		ln, err := net.Listen("tcp", *addr)
+		var lc net.ListenConfig
+		ln, err := lc.Listen(ctx, "tcp", *addr)
 		if err != nil {
 			return err
 		}

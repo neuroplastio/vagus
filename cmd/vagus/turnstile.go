@@ -11,7 +11,6 @@ import (
 	"time"
 )
 
-// Verification is outbound only when an operator installs a widget secret.
 func turnstile(secret string, client *http.Client) func(context.Context, string, string, string, netip.Addr) bool {
 	return func(ctx context.Context, origin, endpoint, token string, ip netip.Addr) bool {
 		ctx, cancel := context.WithTimeout(ctx, 4*time.Second)

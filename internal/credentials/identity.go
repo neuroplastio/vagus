@@ -19,16 +19,7 @@ func GenerateIdentity(path string) (ed25519.PublicKey, error) {
 	if err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if err != nil {
-		return nil, err
-	}
-	err = pem.Encode(file, &pem.Block{Type: "PRIVATE KEY", Bytes: der})
-	if closeErr := file.Close(); err == nil {
-		err = closeErr
-	}
-	if err != nil {
-		_ = os.Remove(path)
+	if err := writePEMFile(path, "PRIVATE KEY", der, 0o600); err != nil {
 		return nil, err
 	}
 	return pub, nil

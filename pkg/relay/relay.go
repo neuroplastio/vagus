@@ -56,13 +56,10 @@ func (p packet) release() {
 }
 
 type connector struct {
-	conn     *quic.Conn
-	outbound chan packet
-	// sessions: the connector takes browsers' sessions; carried counts the
-	// ones the relay carries to it now, under the router's mu.
-	sessions bool
-	carried  int
-	// statement is what the endpoint last published, nil before it has.
+	conn      *quic.Conn
+	outbound  chan packet
+	sessions  bool
+	carried   int
 	statement atomic.Pointer[[]byte]
 }
 
@@ -71,15 +68,17 @@ type route struct {
 	addr                           netip.AddrPort
 	id                             uint32
 	endpoint                       *connector
-	// seen is 0 when the route saw traffic since the last expireRoutes tick,
-	// or the Unix nanosecond timestamp of the last tick that observed it active.
-	seen atomic.Int64
+	seen                           atomic.Int64
 }
 
 func (p *route) touch() {
 	if p.seen.Load() != 0 {
 		p.seen.Store(0)
 	}
+}
+
+func (p *route) matchesCID(dcid cid) bool {
+	return dcid == p.firstDCID || (p.retryCID.len > 0 && dcid == p.retryCID) || (p.serverCID.len > 0 && dcid == p.serverCID)
 }
 
 type opening struct {
@@ -96,18 +95,14 @@ func (o *opening) release() {
 }
 
 type router struct {
-	limits     Limits
-	overloaded func() bool
-	// refused counts refusals since the last report, under mu.
-	refused       Refused
-	issuer        *issuer
-	statementRate limiter
-	sessionRate   limiter
-	sessions      int
-	sessionsBy    map[netip.Prefix]int
-	// unlimitedSources lifts every limit on one source (an IPv4 address or
-	// IPv6 /64), for a load test from a few addresses; the relay-wide
-	// limits stay.
+	limits           Limits
+	overloaded       func() bool
+	refused          Refused
+	issuer           *issuer
+	statementRate    limiter
+	sessionRate      limiter
+	sessions         int
+	sessionsBy       map[netip.Prefix]int
 	unlimitedSources bool
 	mu               sync.RWMutex
 	endpoints        map[string]*connector
@@ -119,21 +114,12 @@ type router struct {
 	udp              *net.UDPConn
 	suffix           string
 
-	// unticketed counts the Initials admitted mode dropped for want of a
-	// ticket since the last report; unticketedNext is when the next report
-	// may be logged, in Unix nanoseconds.
 	unticketed     atomic.Uint64
 	unticketedNext atomic.Int64
 }
 
-// unticketedEvery spaces the debug reports of dropped Initials, so a flood
-// costs a counter increment, not a log line.
 const unticketedEvery = 10 * time.Second
 
-// dropUnticketed counts an Initial admitted mode dropped because no ticket
-// covers it, and logs the count at debug level at most every unticketedEvery.
-// Without that line an operator sees a dial by route ID time out with
-// nothing in the log.
 func (r *router) dropUnticketed() {
 	if n, ok := r.countUnticketed(time.Now()); ok {
 		slog.Debug("dropped QUIC Initials without an admission ticket: with -allow-origins, clients must dial <ticket>.<route-id>", "count", n)
@@ -237,25 +223,20 @@ func Serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketCon
 			_ = public.SetReadDeadline(time.Time{})
 		}
 	}()
-	wg.Add(2)
-	go func() {
-		defer wg.Done()
+	wg.Go(func() {
 		r.expireRoutes(ctx, options.Report)
-	}()
-	go func() {
-		defer wg.Done()
+	})
+	wg.Go(func() {
 		for {
 			c, err := ln.Accept(ctx)
 			if err != nil {
 				return
 			}
-			wg.Add(1)
-			go func(conn *quic.Conn) {
-				defer wg.Done()
-				r.hold(ctx, conn)
-			}(c)
+			wg.Go(func() {
+				r.hold(ctx, c)
+			})
 		}
-	}()
+	})
 
 	var b [65535]byte
 	for {
@@ -288,9 +269,6 @@ func (r *router) hold(ctx context.Context, c *quic.Conn) {
 		slog.Debug("admission failed", "error", withoutAddresses(err))
 		return
 	}
-	// The newest link to prove a route's key holds the route: a connector
-	// that restarted takes it back from its own dead link at once, instead
-	// of waiting out that link's idle timeout. The older link is told why.
 	r.mu.Lock()
 	old := r.endpoints[id]
 	if old == nil {
@@ -309,8 +287,6 @@ func (r *router) hold(ctx context.Context, c *quic.Conn) {
 	}
 	attached := &connector{conn: c, outbound: make(chan packet, 128), sessions: l.Sessions()}
 	if old != nil {
-		// Signed by the same key, so still the route's until this link
-		// publishes its own.
 		attached.statement.Store(old.statement.Load())
 	}
 	r.endpoints[id] = attached
@@ -341,11 +317,7 @@ func (r *router) hold(ctx context.Context, c *quic.Conn) {
 	if l.Confirm() != nil {
 		return
 	}
-	// The endpoint publishes its statement on streams of their own. The relay
-	// keeps only one the route's key signed, so what it serves is the route's.
-	sendWG.Add(1)
-	go func() {
-		defer sendWG.Done()
+	sendWG.Go(func() {
 		keep := func(b []byte) error {
 			if _, err := pin.Open(b, id); err != nil {
 				return err
@@ -359,11 +331,8 @@ func (r *router) hold(ctx context.Context, c *quic.Conn) {
 				return
 			}
 		}
-	}()
-	// A stalled endpoint must not block the public socket for every other route.
-	sendWG.Add(1)
-	go func() {
-		defer sendWG.Done()
+	})
+	sendWG.Go(func() {
 		for {
 			select {
 			case <-c.Context().Done():
@@ -372,15 +341,14 @@ func (r *router) hold(ctx context.Context, c *quic.Conn) {
 				err := l.Send(p.id, p.data)
 				p.release()
 				if err != nil {
-					var oversize *quic.DatagramTooLargeError
-					if !errors.As(err, &oversize) {
+					if _, ok := errors.AsType[*quic.DatagramTooLargeError](err); !ok {
 						_ = c.CloseWithError(1, "packet send failed")
 						return
 					}
 				}
 			}
 		}
-	}()
+	})
 	recvBuf := make([]byte, 65535)
 	for {
 		id, b, err := l.ReceiveInto(c.Context(), recvBuf)
@@ -438,7 +406,7 @@ func (r *router) selectRoute(addr netip.AddrPort, b []byte) (*route, [][]byte) {
 		}
 	}
 	r.mu.RLock()
-	if p := r.byPeer[addr]; p != nil && (r.issuer == nil || format == nil || dcid == p.firstDCID || (p.retryCID.len > 0 && dcid == p.retryCID) || (p.serverCID.len > 0 && dcid == p.serverCID)) {
+	if p := r.byPeer[addr]; p != nil && (r.issuer == nil || format == nil || p.matchesCID(dcid)) {
 		p.touch()
 		r.mu.RUnlock()
 		return p, nil
@@ -453,8 +421,6 @@ func (r *router) selectRoute(addr netip.AddrPort, b []byte) (*route, [][]byte) {
 	}
 	r.mu.RUnlock()
 
-	// Decrypt the QUIC Initial outside the router lock so crypto work never
-	// stalls active packet forwarding or admission handlers.
 	sc := initialScratchPool.Get().(*initialScratch)
 	defer initialScratchPool.Put(sc)
 	plain, err := format.payloadIntoScratch(b, sc)
@@ -468,86 +434,18 @@ func (r *router) selectRoute(addr netip.AddrPort, b []byte) (*route, [][]byte) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	previous := r.byPeer[addr]
-	if p := previous; p != nil && (r.issuer == nil || dcid == p.firstDCID || (p.retryCID.len > 0 && dcid == p.retryCID) || (p.serverCID.len > 0 && dcid == p.serverCID)) {
-		p.touch()
-		return p, nil
+	if previous != nil && (r.issuer == nil || previous.matchesCID(dcid)) {
+		previous.touch()
+		return previous, nil
 	}
 	if r.issuer != nil && r.issuer.waiting[ip] == 0 {
 		r.dropUnticketed()
 		return nil, nil
 	}
 
-	op := r.pending[addr]
-	isNew := op == nil || op.format != format || op.dcid != dcid
-	var host string
-	var h3 bool
-	var buffered [][]byte
-	if isNew {
-		var complete bool
-		host, h3, complete, err = parseSingleInitial(plain)
-		if err != nil {
-			r.deletePending(addr)
-			return nil, nil
-		}
-		if complete {
-			r.deletePending(addr)
-		} else if op == nil {
-			active := openingPool.Get().(*opening)
-			active.dcid = dcid
-			active.format = format
-			active.since = time.Now()
-			host, err = active.addDecrypted(b, plain)
-			if err != nil {
-				active.release()
-				return nil, nil
-			}
-			if host == "" {
-				bucket := sourceBucket(ip)
-				if len(r.pending) >= maxPending || (!r.unlimitedSources && r.pendingBySource[bucket] >= maxPendingPerSource) {
-					if len(r.pending) < maxPending {
-						r.refused.Source++
-					}
-					active.release()
-					return nil, nil
-				}
-				r.pending[addr] = active
-				r.pendingBySource[bucket]++
-				return nil, nil
-			}
-			h3 = active.h3
-			buffered = active.packets
-			active.packets = nil
-			active.release()
-		} else {
-			op.reset()
-			op.dcid = dcid
-			op.format = format
-			host, err = op.addDecrypted(b, plain)
-			if err != nil {
-				r.deletePending(addr)
-				return nil, nil
-			}
-			if host == "" {
-				return nil, nil
-			}
-			h3 = op.h3
-			buffered = op.packets
-			op.packets = nil
-			r.deletePending(addr)
-		}
-	} else {
-		host, err = op.addDecrypted(b, plain)
-		if err != nil {
-			r.deletePending(addr)
-			return nil, nil
-		}
-		if host == "" {
-			return nil, nil
-		}
-		h3 = op.h3
-		buffered = op.packets
-		op.packets = nil
-		r.deletePending(addr)
+	host, h3, buffered, ok := r.reassembleInitial(addr, ip, format, dcid, b, plain)
+	if !ok {
+		return nil, nil
 	}
 
 	id, ok := strings.CutSuffix(strings.ToLower(host), r.suffix)
@@ -589,6 +487,65 @@ func (r *router) selectRoute(addr netip.AddrPort, b []byte) (*route, [][]byte) {
 	r.byID[p.id] = p
 
 	return p, buffered
+}
+
+func (r *router) reassembleInitial(addr netip.AddrPort, ip netip.Addr, format *initialFormat, dcid cid, b, plain []byte) (string, bool, [][]byte, bool) {
+	op := r.pending[addr]
+	isNew := op == nil || op.format != format || op.dcid != dcid
+	if isNew {
+		host, h3, complete, err := parseSingleInitial(plain)
+		if err != nil {
+			r.deletePending(addr)
+			return "", false, nil, false
+		}
+		if complete {
+			r.deletePending(addr)
+			return host, h3, nil, true
+		}
+	}
+	stored := op != nil
+	if !stored {
+		op = openingPool.Get().(*opening)
+		op.since = time.Now()
+	} else if isNew {
+		op.reset()
+	}
+	if isNew {
+		op.dcid = dcid
+		op.format = format
+	}
+	host, err := op.addDecrypted(b, plain)
+	if err != nil {
+		if stored {
+			r.deletePending(addr)
+		} else {
+			op.release()
+		}
+		return "", false, nil, false
+	}
+	if host == "" {
+		if !stored {
+			bucket := sourceBucket(ip)
+			if len(r.pending) >= maxPending || (!r.unlimitedSources && r.pendingBySource[bucket] >= maxPendingPerSource) {
+				if len(r.pending) < maxPending {
+					r.refused.Source++
+				}
+				op.release()
+				return "", false, nil, false
+			}
+			r.pending[addr] = op
+			r.pendingBySource[bucket]++
+		}
+		return "", false, nil, false
+	}
+	h3, buffered := op.h3, op.packets
+	op.packets = nil
+	if stored {
+		r.deletePending(addr)
+	} else {
+		op.release()
+	}
+	return host, h3, buffered, true
 }
 
 func (r *router) forward(addr netip.AddrPort, b []byte) {
@@ -665,13 +622,10 @@ func (r *router) expireRoutes(ctx context.Context, report func(Load)) {
 	}
 }
 
-// reportEvery is how often Serve reports the relay's load, in nanoseconds.
 var reportEvery atomic.Int64
 
 func init() { reportEvery.Store(int64(time.Minute)) }
 
-// load is what the relay holds now and what it refused since the last
-// load, which it forgets.
 func (r *router) load() Load {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -680,8 +634,6 @@ func (r *router) load() Load {
 	return l
 }
 
-// isOverloaded says whether options.Overloaded turns new work away, and
-// counts the refusal when it does. The caller holds mu.
 func (r *router) isOverloaded() bool {
 	if r.overloaded == nil || !r.overloaded() {
 		return false
@@ -690,11 +642,8 @@ func (r *router) isOverloaded() bool {
 	return true
 }
 
-// withoutAddresses is err without the addresses a *net.OpError names, so a
-// log line about a client's packet never carries the client's address.
 func withoutAddresses(err error) error {
-	var op *net.OpError
-	if errors.As(err, &op) && op.Err != nil {
+	if op, ok := errors.AsType[*net.OpError](err); ok && op.Err != nil {
 		return op.Err
 	}
 	return err

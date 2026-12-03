@@ -13,8 +13,6 @@ import (
 	"neuroplast.io/vagus/pkg/noise"
 )
 
-// prologue binds a session's handshake to its route, so a hello made for one
-// route opens at no other.
 func prologue(route string) []byte { return []byte("vagus session v1\x00" + route) }
 
 var errPath = errors.New("session: a path starts with / and holds at most MaxPath bytes")
@@ -23,9 +21,7 @@ func validPath(p string) bool {
 	return strings.HasPrefix(p, "/") && len(p) <= MaxPath
 }
 
-// Dial runs the initiator's handshake on rw with the service of route, whose
-// statement listed key, asking for path, and returns the session. When ctx
-// ends before the handshake does, Dial aborts rw (see Aborter).
+// Dial runs the initiator handshake on rw for route and path.
 func Dial(ctx context.Context, rw io.ReadWriteCloser, route string, key *ecdh.PublicKey, path string) (*Session, error) {
 	if !validPath(path) {
 		return nil, errPath
@@ -59,12 +55,10 @@ func Dial(ctx context.Context, rw io.ReadWriteCloser, route string, key *ecdh.Pu
 	if !stop() {
 		return nil, ctx.Err()
 	}
-	return newSessionWithBuf(rw, t, true, path, buf), nil
+	return newSession(rw, t, true, path, buf), nil
 }
 
-// Accept runs the responder's handshake on rw for route, with the service's
-// current Noise static keys, and returns the session. When ctx ends before
-// the handshake does, Accept aborts rw (see Aborter).
+// Accept runs the responder handshake on rw for route using keys.
 func Accept(ctx context.Context, rw io.ReadWriteCloser, route string, keys []*ecdh.PrivateKey) (*Session, error) {
 	stop := context.AfterFunc(ctx, func() { abort(rw) })
 	defer stop()
@@ -98,7 +92,7 @@ func Accept(ctx context.Context, rw io.ReadWriteCloser, route string, keys []*ec
 	if !stop() {
 		return nil, ctx.Err()
 	}
-	return newSessionWithBuf(rw, t, false, hello.Path, buf), nil
+	return newSession(rw, t, false, hello.Path, buf), nil
 }
 
 func ctxErr(ctx context.Context, err error) error {
@@ -113,8 +107,6 @@ var (
 	handshakeReaders = sync.Pool{New: func() any { return msgp.NewReaderSize(nil, 512) }}
 )
 
-// A handshake payload is sealed whole, so it is encoded whole; it runs once
-// a session.
 func encode(b *bytes.Buffer, m msgp.Encodable) error {
 	w := handshakeWriters.Get().(*msgp.Writer)
 	w.Reset(b)

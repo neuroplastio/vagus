@@ -168,7 +168,7 @@ func TestOverloaded(t *testing.T) {
 		Report:     l.report,
 	}, got)
 	ticket := func() (string, *http.Response) {
-		req, _ := http.NewRequestWithContext(r.ctx, http.MethodPost, "https://"+r.https+"/v1/routes/"+r.route, nil)
+		req, _ := http.NewRequestWithContext(r.ctx, http.MethodPost, "https://"+r.https+"/v1/routes/"+r.route, http.NoBody)
 		req.Header.Set("Origin", origin)
 		req.Header.Set("Sec-Fetch-Mode", "cors")
 		req.Header.Set("Sec-Fetch-Dest", "empty")

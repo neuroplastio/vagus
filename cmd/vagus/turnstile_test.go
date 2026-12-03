@@ -31,7 +31,7 @@ func TestTurnstileRequiresVerifiedHostActionAndEndpoint(t *testing.T) {
 				t.Fatal("invalid siteverify request")
 			}
 			b := fmt.Sprintf(`{"success":%t,"hostname":%q,"action":%q,"cdata":%q}`, tc.success, tc.host, tc.action, tc.data)
-			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(b))}, nil
+			return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(b))}, nil
 		})}
 		if got := turnstile("key", client)(t.Context(), "https://app.example", "endpoint", "proof", netip.MustParseAddr("192.0.2.1")); got != tc.want {
 			t.Fatal(tc, got)

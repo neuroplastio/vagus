@@ -42,7 +42,7 @@ func FuzzDispatch(f *testing.F) {
 		res, _, _ := noise.Respond([]*ecdh.PrivateKey{k}, nil, hello)
 		reply, _, _ := res.Reply(nil)
 		_, tr, _ := ini.Finish(reply)
-		s := newSession(&quiet{done: make(chan struct{})}, tr, false, "/")
+		s := newSession(&quiet{done: make(chan struct{})}, tr, false, "/", nil)
 		var br bytes.Reader
 		dec := msgp.NewReader(&br)
 		dec.SetMaxRecursionDepth(2)

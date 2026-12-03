@@ -1,23 +1,4 @@
-// Package pin makes a route's name the pin for its service's TLS.
-//
-// A route ID is the base32 of the SHA-256 of an Ed25519 identity key. The
-// identity key vouches for the certificates the service presents, in two
-// ways, so a client that knows only the route ID can tell the service from
-// anyone else, the relay's operator included:
-//
-//   - A statement: the identity key's signature over the SHA-256 hashes and
-//     validity windows of the service's current and next leaf certificates,
-//     with up to MaxData bytes of the application's own. It authenticates
-//     itself, so it doesn't matter who delivers it: the relay, the
-//     application or an invitation. Browsers pin the hashes it lists.
-//   - A leaf extension: the identity key's signature over the leaf's public
-//     key, inside the leaf. A native client checks it during the handshake
-//     and needs no statement.
-//
-// This package is the statement, with nothing from crypto/tls or
-// crypto/x509, so it builds small under TinyGo for browsers. Package pintls
-// is the TLS side: the leaves, their extension, a Keyring that rotates them
-// and signs the statement, and ClientConfig for native clients.
+// Package pin binds a route ID to its service's TLS leaves and Noise keys.
 package pin
 
 import (
@@ -26,7 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"errors"
-	"strings"
+	"slices"
 	"sync"
 	"time"
 
@@ -34,73 +15,50 @@ import (
 )
 
 const (
-	// MaxStatement bounds an encoded, signed statement.
 	MaxStatement = 4096
-	// MaxData bounds the application's bytes in a statement.
-	MaxData = 2048
-	// MaxLeaves bounds the leaves a statement lists.
-	MaxLeaves = 4
-	// MaxNoiseKeys bounds the Noise static keys a statement lists.
+	MaxData      = 2048
+	MaxLeaves    = 4
 	MaxNoiseKeys = 4
-	// MaxLifetime is the validity a leaf must stay under: browsers accept a
-	// pinned certificate only if it is valid for less than two weeks.
-	MaxLifetime = 14 * 24 * time.Hour
-)
+	MaxLifetime  = 14 * 24 * time.Hour
 
-// statementContext separates a statement's signature from every other the
-// identity key makes (pintls's leaf extension, admission proofs).
-const statementContext = "vagus statement v1\x00"
+	statementContext = "vagus statement v1\x00"
+	noiseKeySize     = 32
+)
 
 var (
-	// ErrWrongRoute: the statement or leaf is not signed by the key the route
-	// ID names.
-	ErrWrongRoute = errors.New("pin: not signed by the route's key")
-	// ErrNoValidLeaf: no leaf the statement lists is valid now.
+	ErrWrongRoute  = errors.New("pin: not signed by the route's key")
 	ErrNoValidLeaf = errors.New("pin: no certificate valid now")
 	errMalformed   = errors.New("pin: malformed statement")
+
+	routeEncoding = base32.NewEncoding("abcdefghijklmnopqrstuvwxyz234567").WithPadding(base32.NoPadding)
 )
 
-// Leaf is a certificate as a statement lists it.
 type Leaf struct {
 	SHA256    [32]byte
 	NotBefore time.Time
 	NotAfter  time.Time
 }
 
-// NoiseKey is a Noise static key (X25519) as a statement lists it: a client
-// that can't pin a certificate, such as one behind a relay's own TLS, runs
-// Noise NK to the service with it instead. Of those valid, a client uses the
-// one with the latest NotAfter.
 type NoiseKey struct {
 	Key       [32]byte
 	NotBefore time.Time
 	NotAfter  time.Time
 }
 
-// Statement is a verified statement.
 type Statement struct {
-	// Key is the identity key: its RouteID is the route's.
-	Key ed25519.PublicKey
-	// Leaves are the certificates the identity key vouches for. Verify keeps
-	// only those valid at the time it is given.
-	Leaves []Leaf
-	// NoiseKeys are the Noise static keys the identity key vouches for,
-	// valid as leaves are. Verify keeps only those valid at the time it is
-	// given, and a statement may list none.
+	Key       ed25519.PublicKey
+	Leaves    []Leaf
 	NoiseKeys []NoiseKey
-	// Data is the application's, signed with the rest.
-	Data []byte
+	Data      []byte
 }
 
-// RouteID is the DNS label of the route key owns: lowercase, unpadded base32
-// of SHA-256(key).
+// RouteID returns the lowercase unpadded base32 SHA-256 of key.
 func RouteID(key ed25519.PublicKey) string {
 	digest := sha256.Sum256(key)
-	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(digest[:]))
+	return routeEncoding.EncodeToString(digest[:])
 }
 
-// Sign makes a statement: identity's signature over what st lists. st.Key
-// may be left nil; otherwise it must be identity's public key.
+// Sign encodes and signs st with identity.
 func Sign(identity ed25519.PrivateKey, st Statement) ([]byte, error) {
 	public := identity.Public().(ed25519.PublicKey)
 	if st.Key != nil && !public.Equal(st.Key) {
@@ -116,20 +74,26 @@ func Sign(identity ed25519.PrivateKey, st Statement) ([]byte, error) {
 	if len(data) > MaxData {
 		return nil, errors.New("pin: statement data over MaxData")
 	}
-	msg := msgStatement{Key: public, Data: data, Leaves: make([]msgLeaf, len(leaves))}
+	msg := msgStatement{
+		Key:    public,
+		Data:   data,
+		Leaves: make([]msgLeaf, len(leaves)),
+		Noise:  make([]msgNoiseKey, len(noise)),
+	}
 	for i, l := range leaves {
 		msg.Leaves[i] = msgLeaf{SHA256: l.SHA256[:], NotBefore: l.NotBefore.UTC(), NotAfter: l.NotAfter.UTC()}
 	}
-	for _, n := range noise {
-		msg.Noise = append(msg.Noise, msgNoiseKey{Key: n.Key[:], NotBefore: n.NotBefore.UTC(), NotAfter: n.NotAfter.UTC()})
+	for i, n := range noise {
+		msg.Noise[i] = msgNoiseKey{Key: n.Key[:], NotBefore: n.NotBefore.UTC(), NotAfter: n.NotAfter.UTC()}
 	}
-	// A statement is signed bytes, so it is encoded whole before it is
-	// signed; both encodings are a few hundred bytes to a few KiB.
 	var body bytes.Buffer
 	if err := encode(&body, &msg); err != nil {
 		return nil, err
 	}
-	signed := msgSigned{Statement: body.Bytes(), Signature: ed25519.Sign(identity, append([]byte(statementContext), body.Bytes()...))}
+	signed := msgSigned{
+		Statement: body.Bytes(),
+		Signature: ed25519.Sign(identity, slices.Concat([]byte(statementContext), body.Bytes())),
+	}
 	var out bytes.Buffer
 	if err := encode(&out, &signed); err != nil {
 		return nil, err
@@ -157,8 +121,6 @@ func encode(b *bytes.Buffer, m msgp.Encodable) error {
 	return err
 }
 
-// decode decodes b whole into m: a byte past m's map is malformed, as
-// client.mjs holds it.
 func decode(b []byte, m msgp.Decodable) error {
 	var br bytes.Reader
 	br.Reset(b)
@@ -175,9 +137,7 @@ func decode(b []byte, m msgp.Decodable) error {
 	return err
 }
 
-// Open checks that b is a statement signed by the key routeID names, and
-// returns all it lists, whatever the time. A relay uses it to refuse a
-// statement that isn't the route's own.
+// Open verifies b's signature against routeID without filtering by time.
 func Open(b []byte, routeID string) (Statement, error) {
 	if len(b) > MaxStatement {
 		return Statement{}, errMalformed
@@ -191,7 +151,7 @@ func Open(b []byte, routeID string) (Statement, error) {
 		return Statement{}, errMalformed
 	}
 	key := ed25519.PublicKey(st.Key)
-	if RouteID(key) != routeID || !ed25519.Verify(key, append([]byte(statementContext), signed.Statement...), signed.Signature) {
+	if RouteID(key) != routeID || !ed25519.Verify(key, slices.Concat([]byte(statementContext), signed.Statement), signed.Signature) {
 		return Statement{}, ErrWrongRoute
 	}
 	out := Statement{Key: key, Data: st.Data, Leaves: make([]Leaf, 0, len(st.Leaves))}
@@ -202,7 +162,7 @@ func Open(b []byte, routeID string) (Statement, error) {
 		out.Leaves = append(out.Leaves, Leaf{SHA256: [32]byte(l.SHA256), NotBefore: l.NotBefore, NotAfter: l.NotAfter})
 	}
 	for _, n := range st.Noise {
-		if len(n.Key) != 32 {
+		if len(n.Key) != noiseKeySize {
 			return Statement{}, errMalformed
 		}
 		out.NoiseKeys = append(out.NoiseKeys, NoiseKey{Key: [32]byte(n.Key), NotBefore: n.NotBefore, NotAfter: n.NotAfter})
@@ -210,36 +170,25 @@ func Open(b []byte, routeID string) (Statement, error) {
 	return out, nil
 }
 
-// Verify checks that b is a statement signed by the key routeID names, and
-// keeps the leaves and Noise keys valid at now and for less than MaxLifetime.
-// It returns ErrWrongRoute or ErrNoValidLeaf by name.
+// Verify verifies b against routeID and keeps only leaves and Noise keys valid at now.
 func Verify(b []byte, routeID string, now time.Time) (Statement, error) {
 	st, err := Open(b, routeID)
 	if err != nil {
 		return Statement{}, err
 	}
-	valid := st.Leaves[:0]
-	for _, l := range st.Leaves {
-		if ValidAt(l.NotBefore, l.NotAfter, now) {
-			valid = append(valid, l)
-		}
-	}
-	if len(valid) == 0 {
+	st.Leaves = slices.DeleteFunc(st.Leaves, func(l Leaf) bool {
+		return !ValidAt(l.NotBefore, l.NotAfter, now)
+	})
+	if len(st.Leaves) == 0 {
 		return Statement{}, ErrNoValidLeaf
 	}
-	st.Leaves = valid
-	noise := st.NoiseKeys[:0]
-	for _, n := range st.NoiseKeys {
-		if ValidAt(n.NotBefore, n.NotAfter, now) {
-			noise = append(noise, n)
-		}
-	}
-	st.NoiseKeys = noise
+	st.NoiseKeys = slices.DeleteFunc(st.NoiseKeys, func(n NoiseKey) bool {
+		return !ValidAt(n.NotBefore, n.NotAfter, now)
+	})
 	return st, nil
 }
 
-// ValidAt reports whether a certificate valid from notBefore to notAfter is
-// one a pin accepts at now: valid at now, and for less than MaxLifetime.
+// ValidAt reports whether [notBefore, notAfter) contains now and is shorter than MaxLifetime.
 func ValidAt(notBefore, notAfter, now time.Time) bool {
 	return !now.Before(notBefore) && now.Before(notAfter) && notAfter.Sub(notBefore) < MaxLifetime
 }

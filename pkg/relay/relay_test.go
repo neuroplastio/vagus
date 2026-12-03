@@ -69,6 +69,7 @@ func TestAdmittedQUICRoundTrip(t *testing.T) {
 }
 
 func testQUICRoundTrip(t *testing.T, version quic.Version, mode string, protected bool) {
+	t.Helper()
 	t.Parallel()
 	ctx, cancel := context.WithTimeout(t.Context(), 12*time.Second)
 	defer cancel()
@@ -93,7 +94,7 @@ func testQUICRoundTrip(t *testing.T, version quic.Version, mode string, protecte
 	defer func() { _ = server.Close() }()
 	serverErr := make(chan error, 1)
 	go func() {
-		for i := 0; i < 2; i++ {
+		for range 2 {
 			c, err := server.Accept(ctx)
 			if err != nil {
 				serverErr <- err
@@ -163,7 +164,7 @@ func testQUICRoundTrip(t *testing.T, version quic.Version, mode string, protecte
 	for _, msg := range []string{"one", "two"} {
 		host := name
 		if protected {
-			req, err := http.NewRequestWithContext(ctx, "POST", issue, nil)
+			req, err := http.NewRequestWithContext(ctx, http.MethodPost, issue, http.NoBody)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -176,7 +177,7 @@ func testQUICRoundTrip(t *testing.T, version quic.Version, mode string, protecte
 			}
 			b, err := io.ReadAll(res.Body)
 			_ = res.Body.Close()
-			if res.StatusCode != 201 || err != nil {
+			if res.StatusCode != http.StatusCreated || err != nil {
 				t.Fatalf("admission %d, %v", res.StatusCode, err)
 			}
 			host = string(b) + "." + name
@@ -192,7 +193,7 @@ func testQUICRoundTrip(t *testing.T, version quic.Version, mode string, protecte
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer func() { _ = c.CloseWithError(0, "") }()
+		t.Cleanup(func() { _ = c.CloseWithError(0, "") })
 		if got := c.ConnectionState().Version; got != version {
 			t.Fatalf("negotiated %s, want %s", got, version)
 		}

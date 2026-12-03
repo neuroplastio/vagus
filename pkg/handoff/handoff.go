@@ -1,7 +1,3 @@
-// Package handoff passes a route from one native peer to another through a
-// short-lived invitation. A route is whatever the peers dial each other with,
-// such as an address or a connection string; only the issuer and the
-// recipient ever see it. The HTTPS service releases a key and nothing else.
 package handoff
 
 import (
@@ -17,18 +13,21 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 )
 
 const (
-	Path     = "/v1/handoffs"
-	lifetime = 5 * time.Minute
-	keySize  = 32
-	// NewGCMWithRandomNonce includes a 12-byte nonce and a 16-byte tag.
-	ticketSize = 8 + keySize + 28
-	maxRoute   = 1024
+	Path        = "/v1/handoffs"
+	lifetime    = 5 * time.Minute
+	keySize     = 32
+	gcmOverhead = 12 + 16
+	ticketSize  = 8 + keySize + gcmOverhead
+	maxRoute    = 1024
 )
+
+var errRoute = fmt.Errorf("a route is 1 to %d printable ASCII characters without spaces", maxRoute)
 
 func aead(key []byte) (cipher.AEAD, error) {
 	c, err := aes.NewCipher(key)
@@ -38,7 +37,6 @@ func aead(key []byte) (cipher.AEAD, error) {
 	return cipher.NewGCMWithRandomNonce(c)
 }
 
-// Server keeps a per-process wrapping key. Restarting invalidates offers.
 type Server struct {
 	seal cipher.AEAD
 	now  func() time.Time
@@ -46,7 +44,7 @@ type Server struct {
 
 func NewServer() (*Server, error) {
 	key := make([]byte, keySize)
-	rand.Read(key)
+	_, _ = rand.Read(key)
 	seal, err := aead(key)
 	if err != nil {
 		return nil, err
@@ -61,7 +59,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", "POST")
+		w.Header().Set("Allow", http.MethodPost)
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
@@ -78,7 +76,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	switch len(body) {
 	case 0:
 		key := make([]byte, keySize)
-		rand.Read(key)
+		_, _ = rand.Read(key)
 		payload := binary.BigEndian.AppendUint64(nil, uint64(s.now().Add(lifetime).Unix()))
 		ticket := s.seal.Seal(nil, nil, append(payload, key...), []byte(Path))
 		w.WriteHeader(http.StatusCreated)
@@ -97,12 +95,15 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func service(raw string) (*url.URL, error) {
 	u, err := url.Parse(raw)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || (u.Path != "" && u.Path != "/") {
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+		u.Opaque != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
+		(u.Path != "" && u.Path != "/") {
 		return nil, errors.New("expected an HTTPS relay origin")
 	}
 	u.Path = Path
 	return u, nil
 }
+
 func exchange(ctx context.Context, h *http.Client, u *url.URL, b []byte, status, size int) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(b))
 	if err != nil {
@@ -129,13 +130,11 @@ func exchange(ctx context.Context, h *http.Client, u *url.URL, b []byte, status,
 	return out, nil
 }
 
-// validRoute accepts 1 to maxRoute printable ASCII characters without spaces,
-// so a route passes unchanged through a shell, a terminal and a URL fragment.
 func validRoute(s string) bool {
 	if s == "" || len(s) > maxRoute {
 		return false
 	}
-	for i := 0; i < len(s); i++ {
+	for i := range len(s) {
 		if s[i] <= ' ' || s[i] > '~' {
 			return false
 		}
@@ -143,10 +142,7 @@ func validRoute(s string) bool {
 	return true
 }
 
-var errRoute = fmt.Errorf("a route is 1 to %d printable ASCII characters without spaces", maxRoute)
-
-// Offer seals route into a five-minute invitation URL at origin, the trusted
-// HTTPS origin of a handoff service. A nil client uses http.DefaultClient.
+// Offer seals route into a five-minute invitation URL at origin.
 func Offer(ctx context.Context, h *http.Client, origin, route string) (string, error) {
 	if !validRoute(route) {
 		return "", errRoute
@@ -165,25 +161,22 @@ func Offer(ctx context.Context, h *http.Client, origin, route string) (string, e
 		return "", err
 	}
 	ciphertext := box.Seal(nil, nil, []byte(route), ticket)
-	u.Fragment = base64.RawURLEncoding.EncodeToString(append(bytes.Clone(ticket), ciphertext...))
+	u.Fragment = base64.RawURLEncoding.EncodeToString(slices.Concat(ticket, ciphertext))
 	return u.String(), nil
 }
 
-// Resolve redeems an invitation at its expected HTTPS origin and returns the
-// route it seals. It does not dial or authorize the peer: the caller checks
-// the route is one it knows how to dial.
+// Resolve redeems an invitation at origin and returns the sealed route.
 func Resolve(ctx context.Context, h *http.Client, origin, offer string) (string, error) {
 	u, err := service(origin)
 	if err != nil {
 		return "", err
 	}
-	// Compare with a separately configured origin before sending any request.
 	base, fragment, ok := strings.Cut(offer, "#")
-	if !ok || base != u.String() || len(fragment) > base64.RawURLEncoding.EncodedLen(ticketSize+maxRoute+28) {
+	if !ok || base != u.String() || len(fragment) > base64.RawURLEncoding.EncodedLen(ticketSize+maxRoute+gcmOverhead) {
 		return "", errors.New("invalid handoff URL for this relay")
 	}
 	blob, err := base64.RawURLEncoding.Strict().DecodeString(fragment)
-	if err != nil || len(blob) <= ticketSize+28 {
+	if err != nil || len(blob) <= ticketSize+gcmOverhead {
 		return "", errors.New("invalid handoff fragment")
 	}
 	ticket := blob[:ticketSize]

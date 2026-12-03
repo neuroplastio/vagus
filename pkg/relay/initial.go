@@ -17,15 +17,11 @@ import (
 
 const maxFlightData = 16384
 
-// cid is a QUIC connection ID (RFC 9000 limits length to 20 bytes).
-// Storing it by value avoids heap string allocations on packet headers.
 type cid struct {
 	len  uint8
 	data [20]byte
 }
 
-// A bounded first flight covers Chromium's multi-packet ClientHello. Original
-// UDP datagrams stay untouched for forwarding after SNI selects an endpoint.
 type flight struct {
 	h3         bool
 	format     *initialFormat
@@ -75,7 +71,7 @@ func setHMACPads(key []byte, ipad, opad *[64]byte) {
 	}
 }
 
-func hmacSum(h hash.Hash, ipad, opad *[64]byte, msg, inner, dst []byte) []byte {
+func hmacSum(h hash.Hash, ipad, opad *[64]byte, msg, inner, dst []byte) {
 	h.Reset()
 	_, _ = h.Write(ipad[:])
 	_, _ = h.Write(msg)
@@ -83,10 +79,9 @@ func hmacSum(h hash.Hash, ipad, opad *[64]byte, msg, inner, dst []byte) []byte {
 	h.Reset()
 	_, _ = h.Write(opad[:])
 	_, _ = h.Write(inner)
-	return h.Sum(dst[:0])
+	h.Sum(dst[:0])
 }
 
-// RFC 9001 §5.2 and RFC 9369 §3 specify the version-specific parts of an Initial.
 type initialFormat struct {
 	header      byte
 	salt        [20]byte
@@ -143,8 +138,6 @@ var initialScratchPool = sync.Pool{
 	},
 }
 
-// Only long headers carry both IDs. A server may select a new destination ID
-// during the handshake, including through Retry.
 func longHeaderIDs(b []byte) (dcid, scid cid, ok bool) {
 	if len(b) < 7 {
 		return cid{}, cid{}, false
@@ -290,10 +283,7 @@ func skipPadding(b []byte) []byte {
 	return b[i:]
 }
 
-// parseSingleInitial handles the common case where an entire ClientHello fits
-// in one CRYPTO frame at offset 0 without allocating a 18 KB flight buffer.
-// Returns complete=false when multi-packet or multi-frame reassembly is needed.
-func parseSingleInitial(plain []byte) (host string, h3 bool, complete bool, err error) {
+func parseSingleInitial(plain []byte) (host string, h3, complete bool, err error) {
 	cur := plain
 	var cryptoData []byte
 	seenCrypto := false
@@ -437,7 +427,7 @@ func (f *flight) addDecrypted(packet, plain []byte) (string, error) {
 	return host, nil
 }
 
-func parseClientHello(data []byte) (hostname string, h3 bool, complete bool, err error) {
+func parseClientHello(data []byte) (hostname string, h3, complete bool, err error) {
 	hello := cryptobyte.String(data)
 	var typ uint8
 	var body, field, extensions cryptobyte.String

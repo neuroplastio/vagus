@@ -12,8 +12,6 @@ import (
 	"neuroplast.io/vagus/pkg/session"
 )
 
-// throughput raises the number of sessions, each echoing a stream as fast as
-// it goes, and measures the bytes the relay carries each way.
 func (r *rig) throughput(ctx context.Context, w *watch) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -78,8 +76,6 @@ func (r *rig) throughput(ctx context.Context, w *watch) error {
 	return nil
 }
 
-// pump writes size-byte chunks to a stream of s, which the connector
-// echoes, and counts the bytes that come back.
 func pump(ctx context.Context, s *session.Session, size int, received, died *atomic.Int64) {
 	st, err := s.OpenStream(ctx)
 	if err != nil {
@@ -110,7 +106,6 @@ func pump(ctx context.Context, s *session.Session, size int, received, died *ato
 	}
 }
 
-// holdSessions raises the number of idle sessions held open at once.
 func (r *rig) holdSessions(ctx context.Context, w *watch) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -159,6 +154,7 @@ func (r *rig) holdSessions(ctx context.Context, w *watch) error {
 				live = append(live, s)
 			}
 		}
+		clear(held[len(live):])
 		dropped := len(held) - len(live)
 		held = live
 		res.Held = len(held)
@@ -181,9 +177,6 @@ func (r *rig) holdSessions(ctx context.Context, w *watch) error {
 	return nil
 }
 
-// connect opens new sessions at a rising rate, each echoing a byte and
-// closing, and measures the rate the relay completes and how long each
-// takes.
 func (r *rig) connect(ctx context.Context, w *watch) error {
 	const maxInFlight = 2048
 	for _, rate := range r.cfg.steps {
@@ -263,7 +256,6 @@ func (r *rig) connect(ctx context.Context, w *watch) error {
 	return nil
 }
 
-// roundTrip opens a session, echoes a byte through it and closes it.
 func (r *rig) roundTrip(ctx context.Context) (string, error) {
 	s, _, why, err := r.open(ctx, r.pick())
 	if err != nil {

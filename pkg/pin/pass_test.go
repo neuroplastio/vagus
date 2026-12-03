@@ -29,6 +29,7 @@ type admissionVector struct {
 }
 
 func makeAdmissions(t *testing.T) []admissionVector {
+	t.Helper()
 	id, other, client := key(1), key(2), key(3)
 	route := pin.RouteID(id.Public().(ed25519.PublicKey))
 	host := route + ".relay.example"

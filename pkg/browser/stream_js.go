@@ -10,10 +10,8 @@ import (
 	"neuroplast.io/vagus/pkg/session"
 )
 
-// Stream implements io.ReadWriteCloser. A reader and a writer can make
-// progress independently.
 type Stream struct {
-	inner          *session.Stream // a WebSocket session's stream
+	inner          *session.Stream
 	reader, writer js.Value
 	readMu         sync.Mutex
 	pending        js.Value
@@ -22,7 +20,6 @@ type Stream struct {
 	closeErr       error
 }
 
-// Read retains unread bytes when a browser chunk exceeds the caller's buffer.
 func (s *Stream) Read(b []byte) (int, error) {
 	if s.inner != nil {
 		return s.inner.Read(b)
@@ -57,7 +54,6 @@ func (s *Stream) Read(b []byte) (int, error) {
 	return n, nil
 }
 
-// Write waits for browser backpressure and copies b before handing it to JS.
 func (s *Stream) Write(b []byte) (int, error) {
 	if s.inner != nil {
 		return s.inner.Write(b)
@@ -68,7 +64,6 @@ func (s *Stream) Write(b []byte) (int, error) {
 	return len(b), nil
 }
 
-// CloseWrite sends FIN after queued writes. Read remains available for a reply.
 func (s *Stream) CloseWrite() error {
 	if s.inner != nil {
 		return s.inner.CloseWrite()
@@ -76,8 +71,6 @@ func (s *Stream) CloseWrite() error {
 	return (<-observe(s.writer.Call("close"))).err
 }
 
-// Close discards unread input and aborts outstanding writes. Call CloseWrite
-// first when the peer needs a graceful end-of-input.
 func (s *Stream) Close() error {
 	if s.inner != nil {
 		return s.inner.Close()

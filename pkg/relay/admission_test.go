@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -28,7 +29,7 @@ func TestIssuer(t *testing.T) {
 	}
 	r := router{issuer: i, endpoints: map[string]*connector{id: target}}
 	request := func(method, o, mode, token string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, "/v1/routes/"+id, nil)
+		req := httptest.NewRequest(method, "/v1/routes/"+id, http.NoBody)
 		req.RemoteAddr = netip.AddrPortFrom(ip, 4321).String()
 		req.Header.Set("Origin", o)
 		req.Header.Set("Sec-Fetch-Mode", mode)
@@ -63,7 +64,7 @@ func TestIssuer(t *testing.T) {
 		t.Fatal(res)
 	}
 	// The route's statement comes with the ticket, readable by the page.
-	if got, err := base64.StdEncoding.DecodeString(res.Header().Get(StatementHeader)); err != nil || string(got) != string(statement) || res.Header().Get("Access-Control-Expose-Headers") != StatementHeader {
+	if got, err := base64.StdEncoding.DecodeString(res.Header().Get(StatementHeader)); err != nil || !bytes.Equal(got, statement) || res.Header().Get("Access-Control-Expose-Headers") != StatementHeader {
 		t.Fatalf("the statement with the ticket: %q %v", got, err)
 	}
 	label := res.Body.String()
@@ -130,7 +131,7 @@ func TestVerifyPanicReleasesSemaphore(t *testing.T) {
 				panicked = true
 			}
 		}()
-		req := httptest.NewRequest("POST", "/v1/routes/"+id, nil)
+		req := httptest.NewRequest(http.MethodPost, "/v1/routes/"+id, http.NoBody)
 		req.RemoteAddr = netip.AddrPortFrom(ip, 5000).String()
 		req.Header.Set("Origin", origin)
 		req.Header.Set("Sec-Fetch-Mode", "cors")
@@ -167,7 +168,7 @@ func TestMissingChallengeDoesNotRevealEndpointPresence(t *testing.T) {
 	}
 	r := router{issuer: i, endpoints: map[string]*connector{online: new(connector)}}
 	for _, target := range []string{online, offline} {
-		req := httptest.NewRequest("POST", "/v1/routes/"+target, nil)
+		req := httptest.NewRequest(http.MethodPost, "/v1/routes/"+target, http.NoBody)
 		req.RemoteAddr = netip.AddrPortFrom(ip, 5001).String()
 		req.Header.Set("Origin", origin)
 		req.Header.Set("Sec-Fetch-Mode", "cors")
@@ -186,7 +187,7 @@ func TestIPv6Per48BucketCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
-	for subnet := 0; subnet < maxIPv6SubnetsPer48+10; subnet++ {
+	for subnet := range maxIPv6SubnetsPer48 + 10 {
 		var b [16]byte
 		b[0], b[1] = 0x20, 0x01
 		b[2], b[3] = 0x0d, 0xb8
@@ -231,7 +232,7 @@ func TestRateTableEvictsInsteadOfGlobalLockout(t *testing.T) {
 		t.Fatal("abusive source not rate limited")
 	}
 	// Fill the entire 4,096-entry table with distinct live sources.
-	for n := 0; n < maxRateBuckets+50; n++ {
+	for n := range maxRateBuckets + 50 {
 		ip := netip.AddrFrom4([4]byte{10, byte(n >> 16), byte(n >> 8), byte(n)})
 		if !i.allowAttempt(ip, now) {
 			t.Fatalf("legitimate source %d denied on full table", n)

@@ -1,19 +1,4 @@
-// Command chat is a vagus example from end to end: a chat room that browsers
-// reach through a relay.
-//
-// One process does everything a service behind a relay does:
-//
-//   - it embeds the connector (pkg/connector) and claims its name on the relay;
-//   - it serves WebTransport on a loopback UDP port the connector forwards to,
-//     with short-lived leaves its route's key signs (pkg/pin/pintls), which
-//     the relay never holds;
-//   - it publishes their statement to the relay and serves the page, which
-//     dials the room through the relay with pkg/browser/web/client.mjs and
-//     pins the leaves the statement lists, once it has checked the statement
-//     against the route ID.
-//
-// Every browser tab is a separate client and a separate route through the
-// relay. See README.md for how to run it.
+// Command chat is an end-to-end WebTransport chat room behind a vagus relay.
 package main
 
 import (
@@ -34,8 +19,10 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -49,12 +36,17 @@ import (
 var page []byte
 
 func main() {
+	os.Exit(runMain())
+}
+
+func runMain() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx); err != nil && ctx.Err() == nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func run(ctx context.Context) error {
@@ -80,15 +72,11 @@ func run(ctx context.Context) error {
 	id := connector.RouteID(signer.Public().(ed25519.PublicKey))
 	name := id + "." + *domain
 
-	// The service's own leaves, signed by the route's key. A browser accepts
-	// a pinned certificate only if it is ECDSA and valid for under 14 days,
-	// so the keyring rotates them.
 	leaves := pintls.NewKeyring(signer)
 	if _, err := leaves.Rotate(time.Now()); err != nil {
 		return err
 	}
 
-	// WebTransport on loopback: the connector is its only client.
 	udp, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		return err
@@ -100,7 +88,6 @@ func run(ctx context.Context) error {
 	go func() { _ = wt.Serve(udp) }()
 	defer func() { _ = wt.Close() }()
 
-	// The connector, inside this process.
 	relayTLS := &tls.Config{}
 	if *ca != "" {
 		b, err := os.ReadFile(*ca)
@@ -122,15 +109,13 @@ func run(ctx context.Context) error {
 	forwarded := make(chan error, 1)
 	go func() { forwarded <- ep.ForwardUDP(ctx, udp.LocalAddr().(*net.UDPAddr)) }()
 
-	// The statement goes to the relay, which serves it to any page, and to
-	// this page in its config: either way the page checks it itself.
-	var statement sync.Map
+	var statement atomic.Pointer[[]byte]
 	publish := func() error {
 		st, err := leaves.Statement(nil)
 		if err != nil {
 			return err
 		}
-		statement.Store("current", st)
+		statement.Store(&st)
 		c, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		return ep.Publish(c, st)
@@ -159,7 +144,7 @@ func run(ctx context.Context) error {
 			}
 		}
 	}()
-	url := fmt.Sprintf("https://%s:%d/chat", name, *publicPort)
+	url := "https://" + net.JoinHostPort(name, strconv.Itoa(*publicPort)) + "/chat"
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -170,8 +155,8 @@ func run(ctx context.Context) error {
 		_, _ = w.Write(module)
 	})
 	mux.HandleFunc("GET /config.json", func(w http.ResponseWriter, _ *http.Request) {
-		st, _ := statement.Load("current")
-		config, err := json.Marshal(map[string]any{"url": url, "statement": hex.EncodeToString(st.([]byte))})
+		st := statement.Load()
+		config, err := json.Marshal(map[string]any{"url": url, "statement": hex.EncodeToString(*st)})
 		if err != nil {
 			w.WriteHeader(http.StatusInternalServerError)
 			return
@@ -229,9 +214,7 @@ func newWebTransport(leaves *pintls.Keyring, origin string, r *room) *webtranspo
 	}}
 	webtransport.ConfigureHTTP3Server(h3)
 	s := &webtransport.Server{
-		H3: h3,
-		// The relay admits any client that knows the name. The service decides
-		// who may use it: here, only its own page.
+		H3:          h3,
 		CheckOrigin: func(req *http.Request) bool { return req.Header.Get("Origin") == origin },
 	}
 	mux := http.NewServeMux()
@@ -251,7 +234,6 @@ func newWebTransport(leaves *pintls.Keyring, origin string, r *room) *webtranspo
 	return s
 }
 
-// room relays each line a member sends to every member.
 type room struct {
 	mu      sync.Mutex
 	members map[*webtransport.Stream]struct{}
@@ -259,7 +241,6 @@ type room struct {
 
 func newRoom() *room { return &room{members: make(map[*webtransport.Stream]struct{})} }
 
-// join reads s's lines until it ends. A line is at most 1 KiB.
 func (r *room) join(s *webtransport.Stream, from string) {
 	r.mu.Lock()
 	r.members[s] = struct{}{}

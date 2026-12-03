@@ -58,9 +58,7 @@ func TestNotifyManyWaiters(t *testing.T) {
 	const waiters, target = 8, 2000
 	var wg sync.WaitGroup
 	for i := range waiters {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			s.mu.Lock()
 			defer s.mu.Unlock()
 			for want := i; want < target; want += waiters {
@@ -68,7 +66,7 @@ func TestNotifyManyWaiters(t *testing.T) {
 					n.wait(s, time.Time{})
 				}
 			}
-		}()
+		})
 	}
 	go func() {
 		for range target {

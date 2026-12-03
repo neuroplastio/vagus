@@ -45,6 +45,7 @@ func hash(b byte) (h [32]byte) {
 }
 
 func makeVectors(t *testing.T) []vector {
+	t.Helper()
 	id, other := key(1), key(2)
 	route := pin.RouteID(id.Public().(ed25519.PublicKey))
 	t0 := time.Date(2026, 12, 1, 0, 0, 0, 0, time.UTC)

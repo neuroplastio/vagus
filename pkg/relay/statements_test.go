@@ -53,7 +53,7 @@ func TestStatementsAndHeldRoutes(t *testing.T) {
 	route := connector.RouteID(pub)
 	get := func() (int, string) {
 		t.Helper()
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+ln.Addr().String()+relay.StatementPath+route, nil)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "https://"+ln.Addr().String()+relay.StatementPath+route, http.NoBody)
 		if err != nil {
 			t.Fatal(err)
 		}

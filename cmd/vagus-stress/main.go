@@ -1,10 +1,8 @@
-// Command vagus-stress measures how much a relay carries. It attaches its own
-// connectors, opens browser sessions and QUIC routes to them through the
-// relay, and raises the load in steps, measuring each one. Run it against a
-// relay started for the test with -disable-per-source-limits, never a public one.
+// Command vagus-stress measures relay capacity and throughput under load.
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"flag"
@@ -12,6 +10,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -22,12 +21,17 @@ import (
 )
 
 func main() {
+	os.Exit(runMain())
+}
+
+func runMain() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, "vagus-stress:", err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 const usage = `usage: vagus-stress <test> -https <host> -origin <origin> [flags]
@@ -41,7 +45,6 @@ Tests:
 Run "vagus-stress <test> -h" for a test's flags.
 `
 
-// tests holds each test's unit and default steps.
 var tests = map[string][2]string{
 	"throughput": {"sessions", "1,4,16,64,256,1024"},
 	"idle":       {"sessions held", "250,500,1000,2000,4000"},
@@ -109,29 +112,19 @@ func run(ctx context.Context, args []string) error {
 	if h, _, err := net.SplitHostPort(cfg.relay); err == nil {
 		cfg.host = h
 	}
-	if cfg.domain == "" {
-		cfg.domain = cfg.host
-	}
-	if cfg.control == "" {
-		cfg.control = net.JoinHostPort(cfg.host, "19451")
-	}
-	if cfg.public == "" {
-		cfg.public = net.JoinHostPort(cfg.host, "443")
-	}
-	for _, s := range strings.Split(*steps, ",") {
+	cfg.domain = cmp.Or(cfg.domain, cfg.host)
+	cfg.control = cmp.Or(cfg.control, net.JoinHostPort(cfg.host, "19451"))
+	cfg.public = cmp.Or(cfg.public, net.JoinHostPort(cfg.host, "443"))
+	for s := range strings.SplitSeq(*steps, ",") {
 		n, err := strconv.Atoi(strings.TrimSpace(s))
 		if err != nil || n <= 0 {
 			return fmt.Errorf("-steps: %q is not a positive number", s)
 		}
 		cfg.steps = append(cfg.steps, n)
 	}
-	largest := 0
-	for _, n := range cfg.steps {
-		largest = max(largest, n)
-	}
+	largest := slices.Max(cfg.steps)
 	switch cfg.test {
 	case "throughput", "idle":
-		// One more session for the latency probe.
 		if largest+1 > 4096 {
 			return errors.New("-steps: the relay carries at most 4,096 sessions, one of them the probe's")
 		}

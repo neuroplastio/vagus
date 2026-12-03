@@ -26,7 +26,6 @@ func main() {
 		relay := page.Call("getElementById", "relay").Get("value").String()
 		hash := page.Call("getElementById", "pin").Get("value").String()
 		output.Set("textContent", "Connecting…")
-		// Browser promise callbacks need the JavaScript event loop to run.
 		go func() {
 			if transport, err := echo(url, hash, relay); err != nil {
 				output.Set("textContent", err.Error())
@@ -69,13 +68,12 @@ func echo(url, hash, relay string) (string, error) {
 		if err := stream.CloseWrite(); err != nil {
 			return "", err
 		}
-		// Read in small pieces to demonstrate byte-stream semantics.
 		var reply bytes.Buffer
 		var b [4]byte
 		for {
 			n, err := stream.Read(b[:])
 			reply.Write(b[:n])
-			if err == io.EOF {
+			if errors.Is(err, io.EOF) {
 				break
 			}
 			if err != nil {

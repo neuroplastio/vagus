@@ -49,7 +49,7 @@ func TestForward(t *testing.T) {
 				got.Write(b)
 				return nil
 			})
-			if err != io.EOF {
+			if !errors.Is(err, io.EOF) {
 				t.Fatalf("forward = %v, want EOF", err)
 			}
 			if want := bytes.Join(tc.in, nil); !bytes.Equal(got.Bytes(), want) {
@@ -70,7 +70,7 @@ func TestForwardStopsAtAFailedWrite(t *testing.T) {
 			calls++
 			return failed
 		})
-		if err != failed || calls != 1 {
+		if !errors.Is(err, failed) || calls != 1 {
 			t.Fatalf("forward = %v after %d writes, want the write's error after one", err, calls)
 		}
 	}

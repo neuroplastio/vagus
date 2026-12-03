@@ -1,28 +1,9 @@
-// vagus's browser client: dial a service behind a vagus relay over
-// WebTransport, with the route ID as the pin for the service's certificate.
-//
-// A route ID names an Ed25519 key. The service publishes a statement that key
-// signed, listing its certificates' hashes; dial fetches it from the relay (or
-// takes it from the page), checks it against the route ID, and pins the
-// hashes. The relay delivers the statement but can't forge it, so it can't
-// answer in the service's place. See docs/security.md.
-
 const ROUTE = /^[a-z2-7]{52}$/;
 const TICKET = /^[0-9a-f]{32}$/;
 const MAX_STATEMENT = 4096;
 const MAX_LIFETIME = 14 * 24 * 3600 * 1000;
 const STATEMENT_CONTEXT = new TextEncoder().encode("vagus statement v1\0");
 
-// VagusError is a refusal by name. code is one of:
-//   no-statement    the relay holds no statement for the route, or there is
-//                   no relayURL to fetch one from
-//   wrong-route     the statement isn't signed by the key the route ID names
-//   no-valid-leaf   no certificate the statement lists is valid now
-//   malformed       the statement isn't one
-//   no-webtransport this browser has no WebTransport
-//   no-hash-pinning this browser's WebTransport ignores serverCertificateHashes,
-//                   so a pinned dial would fall back to Web PKI unnoticed
-//   no-ed25519      this browser's WebCrypto has no Ed25519 to check with
 export class VagusError extends Error {
   constructor(code, message) {
     super(message);
@@ -31,12 +12,6 @@ export class VagusError extends Error {
   }
 }
 
-// hashPinning reports whether this browser's WebTransport reads
-// serverCertificateHashes. WebIDL drops dictionary members a browser doesn't
-// know, so a browser without hash pinning would dial with Web PKI instead,
-// with no error. The probe passes a getter that throws: a browser that reads
-// the member throws from its constructor before it opens anything; one that
-// doesn't returns a session, which is closed at once.
 let hashPinning;
 function hashPinningSupported() {
   if (hashPinning !== undefined) return hashPinning;
@@ -73,7 +48,6 @@ function routeOf(url) {
   return { target, id };
 }
 
-// directRoute is a direct dial's URL and the route ID it names apart from it.
 function directRoute(url, route) {
   const target = new URL(url);
   if (target.protocol !== "https:") throw new TypeError("expected an HTTPS URL");
@@ -90,8 +64,6 @@ function withTicket(target, label) {
 const ADMISSION_CONTEXT = new TextEncoder().encode("vagus admission v1\0");
 const ADMISSION_TYPE = "application/vnd.vagus.admission+msgpack";
 
-// admissionMessage is what a pass's client key signs to ask the relay for a
-// ticket to host at at (Unix milliseconds), as package pin defines it.
 function admissionMessage(host, at) {
   const name = new TextEncoder().encode(host.toLowerCase());
   const m = new Uint8Array(ADMISSION_CONTEXT.length + name.length + 9);
@@ -101,8 +73,6 @@ function admissionMessage(host, at) {
   return m;
 }
 
-// encodeAdmission writes the request body package pin's msgp codec reads: a
-// map of the pass, the time as a msgpack timestamp, and the signature.
 function encodeAdmission(pass, at, signature) {
   const out = [0x83];
   const str = s => out.push(0xa0 | s.length, ...new TextEncoder().encode(s));
@@ -127,8 +97,6 @@ function encodeAdmission(pass, at, signature) {
   return new Uint8Array(out);
 }
 
-// untilAborted settles as promise does, or rejects when signal aborts: a
-// widget or a key waiting on the person must not hold a canceled dial.
 async function untilAborted(promise, signal) {
   if (!signal) return promise;
   signal.throwIfAborted();
@@ -151,8 +119,6 @@ async function post(api, id, headers, body, signal) {
   });
 }
 
-// admitted reads a ticket, and the route's statement the relay sends beside
-// it (null from a relay that sends none, or an oversize one).
 async function admitted(response, onClearance) {
   if (response.status !== 201) throw new Error("route admission failed (HTTP " + response.status + ")");
   const label = await response.text();
@@ -172,35 +138,17 @@ async function admitted(response, onClearance) {
     try {
       clearance = Uint8Array.from(atob(encodedClearance), c => c.charCodeAt(0));
     } catch {
-      // A malformed clearance is no clearance.
+      clearance = null;
     }
   }
   if (clearance) onClearance(clearance);
   return { ticket: label, statement };
 }
 
-// ticket asks the relay at relayURL (run with -allow-origins) to admit this
-// page once to the route url names, https://<route ID>.<domain>/..., and
-// returns the ticket: a WebTransport dial puts it before the route ID in the
-// hostname, and a WebSocket session dials /v1/sessions/<ticket>. A ticket
-// lasts 30 seconds, from this page's address only.
-//
-// With pass, the route's pass for this page, and signAdmission, which signs
-// with the pass's client key, the relay asks no challenge. If it refuses the
-// pass (expired, not the route's, or past its allowance), ticket asks again as
-// without one: getChallenge supplies the relay's challenge when it requires
-// one.
 export async function ticket(relayURL, url, options = {}) {
   return (await admit(relayURL, url, options)).ticket;
 }
 
-// With clearanceKey, the page's Ed25519 public key, a relay that challenges
-// answers a passed challenge with a clearance for that key: onClearance gets
-// it, and the page presents it as pass, with signAdmission signing with the
-// key, at that relay for hours.
-//
-// admit is ticket, returning the route's statement too when the relay sends
-// it: { ticket, statement }.
 async function admit(relayURL, url, { pass, signAdmission, getChallenge, clearanceKey, onClearance, signal } = {}) {
   signal?.throwIfAborted();
   const api = relayOrigin(relayURL);
@@ -218,7 +166,6 @@ async function admit(relayURL, url, { pass, signAdmission, getChallenge, clearan
       return post(api, id, { "Content-Type": ADMISSION_TYPE }, encodeAdmission(pass, at, signature), signal);
     };
     let response = await withPass(Date.now());
-    // A clock more than a minute off the relay's: sign once more on its time.
     const relayNow = Date.parse(response.headers.get("Date") ?? "");
     if (response.status === 401 && Math.abs(relayNow - Date.now()) > 60_000) {
       response = await withPass(relayNow);
@@ -248,28 +195,6 @@ async function admit(relayURL, url, { pass, signAdmission, getChallenge, clearan
   }
 }
 
-// dial opens a WebTransport session to url, https://<route ID>.<domain>/...,
-// or, with routeID, straight to the service at any HTTPS URL, an IP literal
-// on the LAN among them. It accepts the service only if its certificate is
-// pinned:
-//
-//   - certificateHashes: SHA-256 digests the page already trusts; or else
-//   - statement: the route's statement as bytes (from fetchStatement or the
-//     page's own channel), checked against the route ID; or else
-//   - the statement fetched from relayURL and checked the same way.
-//
-// trustRelayOperator: true dials without a pin when there is none, trusting
-// browser PKI, which the relay's operator controls for its domain. Nothing
-// else does.
-//
-// admission: true asks relayURL for a ticket first (a relay run with
-// -allow-origins); pass and signAdmission, the route's pass, skip its challenge, and
-// getChallenge supplies it when one is required (see ticket). A ticket from
-// ticket() is dialed with instead of asking for one.
-//
-// routeID, set for a direct dial, names the route url reaches without a
-// relay: its statement or certificateHashes pin it, and relayURL, admission,
-// ticket and trustRelayOperator are refused with it.
 export async function dial(url, {
   routeID: route, relayURL, admission = false, getChallenge, pass, signAdmission, clearanceKey, onClearance, ticket: label, statement,
   certificateHashes, trustRelayOperator = false, signal, now = new Date(),
@@ -288,7 +213,6 @@ export async function dial(url, {
     throw new TypeError("ticket must be a label from ticket(), without admission");
   }
 
-  // A ticket comes with the route's statement, so admission goes first.
   const granted = admission
     ? await admit(api.href, target.href, { pass, signAdmission, getChallenge, clearanceKey, onClearance, signal })
     : undefined;
@@ -317,14 +241,12 @@ export async function dial(url, {
   }
   if (hashes) {
     options.serverCertificateHashes = hashes.map(value => ({ algorithm: "sha-256", value }));
-    // A pinned session never shares a connection another session opened.
     options.allowPooling = false;
   }
   const dialURL = label !== undefined ? withTicket(target, label)
     : granted ? withTicket(target, granted.ticket) : target.href;
   signal?.throwIfAborted();
   const session = new WebTransport(dialURL, options);
-  // A handshake failure rejects both ready and closed. Callers await ready here.
   session.closed.catch(() => {});
   const close = () => session.close();
   signal?.addEventListener("abort", close, { once: true });
@@ -337,9 +259,6 @@ export async function dial(url, {
   }
 }
 
-// fetchStatement reads the statement route id's service last published at the
-// relay at relayURL, as bytes, or null when the relay holds none. Check it
-// with verifyStatement before trusting it.
 export async function fetchStatement(relayURL, id, { signal } = {}) {
   signal?.throwIfAborted();
   const api = relayOrigin(relayURL);
@@ -357,20 +276,12 @@ export async function fetchStatement(relayURL, id, { signal } = {}) {
   return body;
 }
 
-// statement fetches and checks route id's statement:
-// { bytes, key, leaves: [{ sha256, notBefore, notAfter }],
-// noiseKeys: [{ key, notBefore, notAfter }], data }, with the leaves and Noise
-// keys valid at now. It rejects with a VagusError by name.
 export async function statement(relayURL, id, { signal, now = new Date() } = {}) {
   const bytes = await fetchStatement(relayURL, id, { signal });
   if (bytes === null) throw new VagusError("no-statement", "the relay holds no statement for this route");
   return verifyStatement(bytes, id, now);
 }
 
-// verifyStatement checks bytes is a statement the key route id names signed,
-// and keeps the leaves and Noise keys valid at now and for less than two
-// weeks: package
-// pin's Verify, with the same test vectors.
 export async function verifyStatement(bytes, id, now = new Date()) {
   if (!(bytes instanceof Uint8Array) || bytes.length > MAX_STATEMENT) {
     throw new VagusError("malformed", "a statement is at most 4096 bytes");
@@ -394,8 +305,6 @@ export async function verifyStatement(bytes, id, now = new Date()) {
   return { bytes, key: body.key, leaves, noiseKeys: body.noise.filter(valid), data: body.data };
 }
 
-// routeID is the route ID of an Ed25519 public key: lowercase, unpadded
-// base32 of its SHA-256.
 export async function routeID(key) {
   const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", key));
   const alphabet = "abcdefghijklmnopqrstuvwxyz234567";
@@ -429,10 +338,6 @@ function concat(a, b) {
   out.set(b, a.length);
   return out;
 }
-
-// The statement's msgpack, read strictly: maps keyed by name, byte strings,
-// arrays and timestamps (extension -1), each bounded as package pin bounds
-// them. Unknown keys are skipped, as msgp skips them.
 
 function reader(b) {
   let i = 0;
@@ -486,8 +391,6 @@ function reader(b) {
       } else throw new Error("expected a timestamp");
       return new Date(seconds * 1000 + Math.floor(nanos / 1e6));
     },
-    // skip passes over any msgpack value, nested no deeper than msgp's
-    // limit in package pin.
     skip(depth = 0) {
       if (depth > 4) throw new Error("nested too deep");
       const t = u8();
@@ -569,10 +472,6 @@ function decodeStatement(b) {
   return out;
 }
 
-// Call once before running a Go or TinyGo Wasm module that imports
-// pkg/browser. options (relayURL, admission, getChallenge, trustRelayOperator)
-// apply to every dial through a relay the module makes, under what it passes
-// itself. A direct dial, with routeID, takes none of them.
 export function install(options = {}) {
   globalThis.vagusDial = (url, opts) => dial(url, opts?.routeID !== undefined ? opts : { ...options, ...opts });
   globalThis.vagusFetchStatement = (relayURL, id, opts) => fetchStatement(relayURL, id, opts);

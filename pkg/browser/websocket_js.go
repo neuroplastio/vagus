@@ -14,13 +14,8 @@ import (
 	"neuroplast.io/vagus/pkg/session"
 )
 
-// maxQueued bounds the bytes a WebSocket holds for the session to read. An
-// honest service sends no more than the session's credit allows, a mebibyte
-// and its frames, so a relay that floods the page past this is cut off.
 const maxQueued = 2 << 20
 
-// webSocket is a browser WebSocket as a byte stream: what a session runs on
-// when WebTransport can't connect.
 type webSocket struct {
 	ws    js.Value
 	funcs []js.Func
@@ -28,7 +23,7 @@ type webSocket struct {
 	mu       sync.Mutex
 	buf      []byte
 	off      int
-	err      error // why it closed, once it has
+	err      error
 	readable chan struct{}
 }
 
@@ -36,7 +31,6 @@ var errWebSocketClosed = errors.New("browser: the relay closed the WebSocket")
 
 var _ session.Aborter = (*webSocket)(nil)
 
-// openWebSocket opens url and waits until it is open.
 func openWebSocket(ctx context.Context, url string) (*webSocket, error) {
 	ctor := js.Global().Get("WebSocket")
 	if ctor.Type() != js.TypeFunction {
@@ -60,7 +54,6 @@ func openWebSocket(ctx context.Context, url string) (*webSocket, error) {
 	on("message", func(e js.Value) {
 		w.mu.Lock()
 		if w.err == nil {
-			// Browsers close only with 1000 or 3000–4999.
 			if !e.Get("data").InstanceOf(arrayBuffer) {
 				w.err = errors.New("browser: the relay sent a text message")
 				w.ws.Call("close", 4002)
@@ -68,9 +61,6 @@ func openWebSocket(ctx context.Context, url string) (*webSocket, error) {
 				w.err = errors.New("browser: the relay sent past the session's credit")
 				w.ws.Call("close", 4008)
 			} else {
-				// What the session has read goes once it is half the buffer,
-				// so a reader that keeps a few bytes back doesn't hold the
-				// whole session's.
 				if w.off > 0 && w.off >= len(w.buf)/2 {
 					w.buf = w.buf[:copy(w.buf, w.buf[w.off:])]
 					w.off = 0
@@ -142,7 +132,6 @@ func (w *webSocket) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	err := w.err
 	w.mu.Unlock()
-	// A closing WebSocket drops what it is sent without a word.
 	if err != nil || w.ws.Get("readyState").Int() != 1 {
 		return 0, errWebSocketClosed
 	}
@@ -150,9 +139,6 @@ func (w *webSocket) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// Close closes the WebSocket normally, and Abort without a code, which the
-// relay passes on as a reset. Either ends a Read now, not when the browser's
-// close handshake does.
 func (w *webSocket) Close() error {
 	w.end(1000)
 	return nil

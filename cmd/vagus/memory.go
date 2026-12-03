@@ -12,20 +12,12 @@ import (
 	"neuroplast.io/vagus/pkg/relay"
 )
 
-// The relay turns new work away once the memory it uses reaches
-// overloadedAt of GOMEMLIMIT, and takes it again below recoveredAt, so the
-// state doesn't flap. Past about four fifths the garbage collector runs
-// almost without pause; the kernel kills a relay that outgrows the memory
-// it has.
 const (
 	overloadedAt = 0.80
 	recoveredAt  = 0.70
 )
 
-// memoryGuard samples the relay's memory once a second: its live heap and
-// goroutine stacks, what it can't give back by collecting garbage.
 type memoryGuard struct {
-	// limit is GOMEMLIMIT, 0 when it is unset.
 	limit   uint64
 	samples []metrics.Sample
 	used    atomic.Uint64
@@ -78,8 +70,6 @@ func (g *memoryGuard) sample() {
 	}
 }
 
-// overloaded is whether a relay that was or wasn't overloaded is now, using
-// used bytes of limit. Without a limit it never is.
 func overloaded(was bool, used, limit uint64) bool {
 	if limit == 0 {
 		return false

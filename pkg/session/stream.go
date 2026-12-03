@@ -1,6 +1,7 @@
 package session
 
 import (
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -8,10 +9,6 @@ import (
 	"time"
 )
 
-// notify is a condition signal selectable alongside s.done and a deadline timer.
-// All methods are called with s.mu held; wait releases s.mu while blocked.
-// For 0 or 1 waiter (the common case), signal and wait allocate nothing; with
-// multiple concurrent waiters, closing and replacing ch wakes every waiter.
 type notify struct {
 	ch      chan struct{}
 	waiters int
@@ -68,17 +65,11 @@ func (n *notify) wait(s *Session, by time.Time) {
 	}
 }
 
-// Stream is a bidirectional stream of a session: a net.Conn whose CloseWrite
-// ends the writing half alone.
 type Stream struct {
-	s  *Session
-	id uint32
-
-	// writeMu orders a Write's frames before the fin or reset that ends
-	// the writing half.
+	s       *Session
+	id      uint32
 	writeMu sync.Mutex
 
-	// The rest is under s.mu.
 	buf        []byte
 	off        int
 	recvTotal  int64
@@ -86,9 +77,9 @@ type Stream struct {
 	recvUnack  int64
 	sendCredit int64
 	finRecv    bool
-	resetErr   error // the peer reset its writing half
-	stopped    bool  // this side stopped reading
-	writeErr   error // why this side can't write: ended, or the peer stopped
+	resetErr   error
+	stopped    bool
+	writeErr   error
 	finSent    bool
 	resetSent  bool
 	readable   notify
@@ -100,10 +91,7 @@ func newStream(s *Session, id uint32) *Stream {
 	return &Stream{s: s, id: id, recvLimit: StreamWindow, sendCredit: StreamWindow, readable: newNotify()}
 }
 
-// signal wakes a Read waiting on st. s.mu is held.
-func (st *Stream) signal() { st.readable.signal() }
-
-// ID is the stream's number in its session: odd for the initiator's.
+func (st *Stream) signal()    { st.readable.signal() }
 func (st *Stream) ID() uint32 { return st.id }
 
 func (st *Stream) Read(p []byte) (int, error) {
@@ -156,8 +144,6 @@ func (st *Stream) Read(p []byte) (int, error) {
 	}
 }
 
-// Write waits for credit, until the write deadline. Once the session is
-// writing, a peer that doesn't read can hold Write until the session ends.
 func (st *Stream) Write(p []byte) (int, error) {
 	st.writeMu.Lock()
 	defer st.writeMu.Unlock()
@@ -197,30 +183,28 @@ func (st *Stream) Write(p []byte) (int, error) {
 	return written, nil
 }
 
-// endWrite ends the writing half with err, waking a Write waiting for
-// credit, and reports whether this call ended it. s.mu is held.
-func (st *Stream) endWrite(err error) bool {
+func (st *Stream) endWrite(err error) {
 	if st.writeErr != nil || st.finSent || st.resetSent {
-		return false
+		return
 	}
 	st.writeErr = err
 	st.s.broadcast()
-	return true
 }
 
-// CloseWrite ends the writing half: the peer reads to io.EOF after what was
-// written. It waits for a Write in progress.
 func (st *Stream) CloseWrite() error {
 	st.writeMu.Lock()
 	defer st.writeMu.Unlock()
 	return st.sendEnd(kindFin, 0)
 }
 
-// sendEnd ends the writing half with a fin or a reset. writeMu is held.
+func (st *Stream) peerStopped() bool {
+	return st.writeErr != nil && !errors.Is(st.writeErr, net.ErrClosed)
+}
+
 func (st *Stream) sendEnd(kind string, code uint32) error {
 	s := st.s
 	s.mu.Lock()
-	if st.finSent || st.resetSent || s.err != nil || (st.writeErr != nil && st.writeErr != net.ErrClosed) {
+	if st.finSent || st.resetSent || s.closed() || st.peerStopped() {
 		s.mu.Unlock()
 		return nil
 	}
@@ -235,12 +219,18 @@ func (st *Stream) sendEnd(kind string, code uint32) error {
 	return s.writeControl(&msgControl{Kind: kind, Stream: st.id, Code: code})
 }
 
-// Stop tells the peer this side won't read the stream any more, with code:
-// its writes fail with a StreamError carrying it. Unread bytes are dropped.
+func (st *Stream) readDone() bool {
+	return st.stopped || st.resetErr != nil || (st.finRecv && st.off == len(st.buf))
+}
+
+func (st *Stream) writeDone() bool {
+	return st.finSent || st.resetSent || st.writeErr != nil
+}
+
 func (st *Stream) Stop(code uint32) error {
 	s := st.s
 	s.mu.Lock()
-	if st.stopped || st.resetErr != nil || (st.finRecv && st.off == len(st.buf)) || s.err != nil {
+	if st.readDone() || s.closed() {
 		s.mu.Unlock()
 		return nil
 	}
@@ -256,9 +246,6 @@ func (st *Stream) Stop(code uint32) error {
 	return s.writeControl(&msgControl{Kind: kindStop, Stream: st.id, Code: code})
 }
 
-// Close ends both halves: what was written still reaches the peer, then
-// io.EOF, and the peer is told this side reads no more (Stop with code 0).
-// A Write waiting for credit fails at once.
 func (st *Stream) Close() error {
 	s := st.s
 	s.mu.Lock()
@@ -273,8 +260,6 @@ func (st *Stream) Close() error {
 	return err
 }
 
-// Reset abandons the writing half with code: the peer's Read fails with a
-// StreamError carrying it. A Write waiting for credit fails at once.
 func (st *Stream) Reset(code uint32) error {
 	s := st.s
 	s.mu.Lock()

@@ -6,6 +6,7 @@ import (
 	"crypto/ed25519"
 	"crypto/rand"
 	"encoding/base64"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/netip"
@@ -148,9 +149,7 @@ func TestClearanceAfterChallenge(t *testing.T) {
 		req.Header.Set("Origin", from)
 		req.Header.Set("Sec-Fetch-Mode", "cors")
 		req.Header.Set("Sec-Fetch-Dest", "empty")
-		for k, v := range header {
-			req.Header[k] = v
-		}
+		maps.Copy(req.Header, header)
 		res := httptest.NewRecorder()
 		r.ServeHTTP(res, req)
 		if res.Code == http.StatusCreated {

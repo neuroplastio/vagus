@@ -1,12 +1,4 @@
-// Command quic-echo is a QUIC echo service and client for trying vagus on one
-// machine. The service answers each stream with what it read. It presents the
-// pinned leaf `vagus connect -leaf-dir` keeps for its route, and the client
-// accepts only a leaf the route's key signed, so it can tell it reached the
-// service and not the relay.
-//
-//	vagus connect ... -leaf-dir leaves
-//	quic-echo serve -listen 127.0.0.1:4443 -leaf-dir leaves
-//	quic-echo dial -via 127.0.0.1:19452 -name <route-id>.relay.test hello
+// Command quic-echo is a route-pinned QUIC echo server and client.
 package main
 
 import (
@@ -31,12 +23,17 @@ import (
 const alpn = "vagus-echo"
 
 func main() {
+	os.Exit(runMain())
+}
+
+func runMain() int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:]); err != nil && ctx.Err() == nil && !errors.Is(err, flag.ErrHelp) {
 		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
 
 func run(ctx context.Context, args []string) error {
@@ -106,8 +103,6 @@ func dial(ctx context.Context, args []string) error {
 	}
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	// The route ID is the pin: the client accepts the service's leaf only if
-	// the route's key signed it, whoever forwards the packets.
 	cfg := pintls.ClientConfig(route, &tls.Config{ServerName: *name, NextProtos: []string{alpn}})
 	c, err := quic.DialAddr(ctx, *via, cfg, nil)
 	if err != nil {
@@ -130,8 +125,6 @@ func dial(ctx context.Context, args []string) error {
 	return nil
 }
 
-// reloading presents the leaf in dir, and reads it again when cert.pem
-// changes, as vagus connect rotates it.
 type reloading struct {
 	dir string
 
@@ -152,8 +145,6 @@ func (r *reloading) get(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 		return nil, err
 	}
 	if r.cert == nil || !info.ModTime().Equal(r.modified) {
-		// A pair caught between the connector's two writes doesn't load: the
-		// last good one is served until the next handshake.
 		if c, err := tls.LoadX509KeyPair(certFile, keyFile); err == nil {
 			r.cert, r.modified = &c, info.ModTime()
 		} else if r.cert == nil {

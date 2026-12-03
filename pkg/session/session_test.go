@@ -113,9 +113,7 @@ func TestFlowControl(t *testing.T) {
 	}()
 	var wg sync.WaitGroup
 	for i := range streams {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			data := bytes.Repeat([]byte{byte(i)}, size)
 			st, err := c.OpenStream(ctx)
 			if err != nil {
@@ -132,7 +130,7 @@ func TestFlowControl(t *testing.T) {
 			if err != nil || !bytes.Equal(got, want[:]) {
 				t.Errorf("stream %d: digest %x, %v", i, got, err)
 			}
-		}()
+		})
 	}
 	wg.Wait()
 }

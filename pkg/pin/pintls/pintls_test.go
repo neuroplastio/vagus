@@ -19,6 +19,7 @@ import (
 )
 
 func identity(t *testing.T) (ed25519.PrivateKey, string) {
+	t.Helper()
 	_, k, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -69,6 +70,7 @@ func TestClientConfigAcceptsOnlyTheRoutesLeaf(t *testing.T) {
 }
 
 func plain(t *testing.T, name string) *tls.Certificate {
+	t.Helper()
 	key, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	tmpl := &x509.Certificate{SerialNumber: big.NewInt(1), Subject: pkix.Name{CommonName: name}, DNSNames: []string{name}, NotBefore: time.Now().Add(-time.Minute), NotAfter: time.Now().Add(time.Hour)}
 	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)

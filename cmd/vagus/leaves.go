@@ -17,15 +17,10 @@ import (
 	"neuroplast.io/vagus/pkg/pin/pintls"
 )
 
-// leafDir keeps a route's pinned leaves in a directory: keyring.msgp, the
-// keyring's saved state (owner only), and cert.pem and key.pem, the leaf the
-// service should present now (owner and group). The service, in the
-// connector's group, reads the two PEM files and reloads them when they
-// change.
 type leafDir struct {
 	dir     string
 	keyring *pintls.Keyring
-	serving []byte // the DER of the leaf written to cert.pem
+	serving []byte
 }
 
 func openLeafDir(dir string, identity ed25519.PrivateKey) (*leafDir, error) {
@@ -47,8 +42,6 @@ func openLeafDir(dir string, identity ed25519.PrivateKey) (*leafDir, error) {
 	return d, nil
 }
 
-// rotate brings the leaves up to date at now, saves them, and writes the leaf
-// to serve. It reports whether the statement changed.
 func (d *leafDir) rotate(now time.Time) (bool, error) {
 	changed, err := d.keyring.Rotate(now)
 	if err != nil {
@@ -72,8 +65,6 @@ func (d *leafDir) rotate(now time.Time) (bool, error) {
 		if err != nil {
 			return false, err
 		}
-		// The key first: a service that reloads between the two writes finds a
-		// pair that doesn't match and keeps its old one.
 		if err := writeFile(filepath.Join(d.dir, "key.pem"), pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0o640); err != nil {
 			return false, err
 		}
@@ -85,8 +76,6 @@ func (d *leafDir) rotate(now time.Time) (bool, error) {
 	return changed, nil
 }
 
-// keep rotates the leaves every hour and publishes each new statement, until
-// ctx ends.
 func (d *leafDir) keep(ctx context.Context, ep *connector.Conn) error {
 	publish := func() error {
 		st, err := d.keyring.Statement(nil)
@@ -120,8 +109,6 @@ func (d *leafDir) keep(ctx context.Context, ep *connector.Conn) error {
 	}
 }
 
-// writeFile replaces path with b, with the given mode, so a reader sees the
-// old file or the new one.
 func writeFile(path string, b []byte, mode os.FileMode) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+".*")
 	if err != nil {

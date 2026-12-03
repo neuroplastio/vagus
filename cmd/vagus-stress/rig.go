@@ -26,18 +26,13 @@ import (
 	"neuroplast.io/vagus/pkg/session"
 )
 
-// endpoint is one of the program's connectors: a route of its own, with a
-// Noise key for sessions.
 type endpoint struct {
-	c     *connector.Conn
-	route string
-	noise *ecdh.PublicKey
-	// handshakes holds a place for each session opening to the connector,
-	// which refuses sessions past connectorHandshakes at once.
+	c          *connector.Conn
+	route      string
+	noise      *ecdh.PublicKey
 	handshakes chan struct{}
 }
 
-// connectorHandshakes is the session handshakes a connector runs at once.
 const connectorHandshakes = 16
 
 type rig struct {
@@ -61,8 +56,6 @@ func newRig(ctx context.Context, cfg *config) (*rig, error) {
 			return nil, errors.New("-ca: no certificate in " + cfg.ca)
 		}
 	}
-	// Tickets bind the address that asked for them, so every request and
-	// datagram leaves from IPv4.
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 	transport := &http.Transport{
 		DialContext: func(ctx context.Context, _, addr string) (net.Conn, error) {
@@ -127,7 +120,6 @@ func (r *rig) attach(ctx context.Context, config *tls.Config) (*endpoint, error)
 	return &endpoint{c: c, route: connector.RouteID(pub), noise: noise.PublicKey(), handshakes: make(chan struct{}, connectorHandshakes)}, nil
 }
 
-// echoSessions echoes every stream of every session the relay brings.
 func echoSessions(ctx context.Context, c *connector.Conn) {
 	for {
 		s, err := c.AcceptSession(ctx)
@@ -163,15 +155,12 @@ func (r *rig) close() {
 	r.client.CloseIdleConnections()
 }
 
-// pick spreads routes over the connectors in turn.
 func (r *rig) pick() *endpoint {
 	return r.endpoints[int(r.next.Add(1)%uint64(len(r.endpoints)))]
 }
 
-// ticket asks the relay for an admission ticket to e's route, as a page from
-// the configured origin does. why names the failure.
 func (r *rig) ticket(ctx context.Context, e *endpoint) (label, why string, err error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+r.cfg.relay+"/v1/routes/"+e.route, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+r.cfg.relay+"/v1/routes/"+e.route, http.NoBody)
 	if err != nil {
 		return "", "ticket", err
 	}
@@ -197,9 +186,6 @@ func (r *rig) ticket(ctx context.Context, e *endpoint) (label, why string, err e
 	return string(b), "", nil
 }
 
-// open runs a browser session to e through the relay: a ticket, a
-// WebSocket on it and a Noise handshake inside. took leaves out the wait for
-// a place among the connector's handshakes.
 func (r *rig) open(ctx context.Context, e *endpoint) (s *session.Session, took time.Duration, why string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -223,6 +209,9 @@ func (r *rig) handshake(ctx context.Context, e *endpoint) (*session.Session, str
 		HTTPClient: r.client,
 		HTTPHeader: http.Header{"Origin": {r.cfg.origin}},
 	})
+	if res != nil && res.Body != nil {
+		_ = res.Body.Close()
+	}
 	if err != nil {
 		if res != nil && res.StatusCode != http.StatusSwitchingProtocols {
 			return nil, fmt.Sprintf("websocket %d", res.StatusCode), err
@@ -230,7 +219,6 @@ func (r *rig) handshake(ctx context.Context, e *endpoint) (*session.Session, str
 		return nil, "websocket: " + kind(err), err
 	}
 	ws.SetReadLimit(128 << 10)
-	// The connection lives as long as the run, not the dial.
 	s, err := session.Dial(ctx, websocket.NetConn(r.ctx, ws, websocket.MessageBinary), e.route, e.noise, "/stress")
 	if err != nil {
 		_ = ws.CloseNow()
@@ -239,8 +227,6 @@ func (r *rig) handshake(ctx context.Context, e *endpoint) (*session.Session, str
 	return s, "", nil
 }
 
-// openMany opens n sessions, cfg.parallel at a time, spread over the
-// connectors, timing each.
 func (r *rig) openMany(ctx context.Context, n int, took *latencies, failed *reasons) []*session.Session {
 	var mu sync.Mutex
 	var opened []*session.Session
@@ -272,11 +258,9 @@ func (r *rig) openMany(ctx context.Context, n int, took *latencies, failed *reas
 	return opened
 }
 
-// kind names an error briefly, for counting failures by reason.
 func kind(err error) string {
-	var ne net.Error
 	switch {
-	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &ne) && ne.Timeout():
+	case errors.Is(err, context.DeadlineExceeded):
 		return "timeout"
 	case errors.Is(err, syscall.ECONNREFUSED):
 		return "refused"
@@ -289,8 +273,10 @@ func kind(err error) string {
 	case errors.Is(err, syscall.EADDRNOTAVAIL):
 		return "out of ports here"
 	}
-	var cert *tls.CertificateVerificationError
-	if errors.As(err, &cert) {
+	if ne, ok := errors.AsType[net.Error](err); ok && ne.Timeout() {
+		return "timeout"
+	}
+	if _, ok := errors.AsType[*tls.CertificateVerificationError](err); ok {
 		return "certificate"
 	}
 	s := err.Error()
@@ -303,8 +289,6 @@ func kind(err error) string {
 	return s
 }
 
-// probe times a 1 KiB round trip through a session of its own every 100
-// ms, reopening the session when it fails.
 func (r *rig) probe(ctx context.Context, rtt *latencies, failed *reasons) {
 	out := make([]byte, 1024)
 	in := make([]byte, 1024)
@@ -338,21 +322,15 @@ func (r *rig) probe(ctx context.Context, rtt *latencies, failed *reasons) {
 	}
 }
 
-// sink stands in for the service behind every connector on the QUIC path:
-// it counts the packets the connectors deliver, and echoes them when asked.
 type sink struct {
-	conn *net.UDPConn
-	addr *net.UDPAddr
-	echo bool
-	// short counts the packets after the Initials, and bytes their bytes.
+	conn         *net.UDPConn
+	addr         *net.UDPAddr
+	echo         bool
 	short, bytes atomic.Int64
 	mu           sync.Mutex
-	// routes is when each connector socket, one per client route, first
-	// brought an Initial.
-	routes map[string]time.Time
-	// While marking, marks holds the route indexes short packets carry.
-	marking atomic.Bool
-	marks   map[uint32]bool
+	routes       map[string]time.Time
+	marking      atomic.Bool
+	marks        map[uint32]bool
 }
 
 func newSink(ctx context.Context, echo bool) (*sink, error) {

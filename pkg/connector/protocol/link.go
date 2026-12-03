@@ -6,28 +6,27 @@ import (
 	"crypto"
 	"crypto/ed25519"
 	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base32"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
-	"strings"
+	"math"
 	"sync"
 	"time"
 
 	"github.com/quic-go/quic-go"
 	"github.com/tinylib/msgp/msgp"
+	"neuroplast.io/vagus/pkg/pin"
 )
 
-const ALPN = "vagus/1"
-
-// Framing modes negotiated on the relay-to-connector link.
 const (
+	ALPN         = "vagus/1"
 	ModeStream   = "stream"
 	ModeDatagram = "datagram"
 )
+
+var ErrStatementRefused = errors.New("the relay refused the statement")
 
 type Link struct {
 	sessions   bool
@@ -48,15 +47,11 @@ var datagramBufPool = sync.Pool{
 	},
 }
 
-// packetReader is a stream-mode link's buffered reader: the one that decoded
-// its admission, so a packet read ahead with the last control message stays.
 type packetReader interface {
 	io.Reader
 	io.ByteReader
 }
 
-// newLink takes r from the admission. A stream-mode link reads its packets
-// through r until the connection ends, so r never goes back to the pool.
 func newLink(c *quic.Conn, s *quic.Stream, mode string, r *msgp.Reader) *Link {
 	l := &Link{conn: c, stream: s, mode: mode}
 	if mode == ModeStream {
@@ -67,8 +62,6 @@ func newLink(c *quic.Conn, s *quic.Stream, mode string, r *msgp.Reader) *Link {
 	return l
 }
 
-// The pools behind every control stream. A reader's buffer is a stream-mode
-// link's packet buffer, so it is sized for packets.
 var (
 	readers = sync.Pool{New: func() any { return msgp.NewReaderSize(nil, 32*1024) }}
 	writers = sync.Pool{New: func() any { return msgp.NewWriterSize(nil, 512) }}
@@ -77,8 +70,6 @@ var (
 func getReader(s io.Reader) *msgp.Reader {
 	r := readers.Get().(*msgp.Reader)
 	r.Reset(s)
-	// Every message is one flat map. Its longest string is a field name,
-	// "signature", and msgp holds map keys to the same limit as values.
 	r.SetMaxRecursionDepth(2)
 	r.SetMaxStringLength(16)
 	return r
@@ -89,7 +80,6 @@ func putReader(r *msgp.Reader) {
 	readers.Put(r)
 }
 
-// send writes m to s and flushes it.
 func send(s io.Writer, m msgp.Encodable) error {
 	w := writers.Get().(*msgp.Writer)
 	w.Reset(s)
@@ -102,13 +92,9 @@ func send(s io.Writer, m msgp.Encodable) error {
 	return err
 }
 
-// RouteID returns the DNS label a connector claims with this key.
-func RouteID(key ed25519.PublicKey) string {
-	digest := sha256.Sum256(key)
-	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(digest[:]))
-}
+func RouteID(key ed25519.PublicKey) string { return pin.RouteID(key) }
 
-func readRecordInto(r io.Reader, max int, dst []byte) ([]byte, error) {
+func readRecordInto(r io.Reader, maxSize int, dst []byte) ([]byte, error) {
 	var n int
 	if br, ok := r.(io.ByteReader); ok {
 		hi, err := br.ReadByte()
@@ -130,7 +116,7 @@ func readRecordInto(r io.Reader, max int, dst []byte) ([]byte, error) {
 		}
 		n = int(binary.BigEndian.Uint16(length[:]))
 	}
-	if n > max {
+	if n > maxSize {
 		return nil, errors.New("oversize record")
 	}
 	if cap(dst) < n {
@@ -141,10 +127,6 @@ func readRecordInto(r io.Reader, max int, dst []byte) ([]byte, error) {
 	_, err := io.ReadFull(r, dst)
 	return dst, err
 }
-
-// Packets travel as raw bytes, not msgpack: UDP supplies a packet's boundary
-// in datagram mode, and a stream needs only a length to keep it. Four bytes
-// name the return path.
 
 func challenge(c *quic.Conn, nonce []byte, mode string) ([]byte, error) {
 	state := c.ConnectionState().TLS
@@ -159,8 +141,6 @@ func handshakeDeadline(ctx context.Context) time.Time {
 	return d
 }
 
-// ctxErr is ctx's error once ctx has ended, which the stream's deadline turned
-// into err, and err otherwise.
 func ctxErr(ctx context.Context, err error) error {
 	if ctx.Err() != nil {
 		return ctx.Err()
@@ -168,8 +148,6 @@ func ctxErr(ctx context.Context, err error) error {
 	return err
 }
 
-// Prove claims key's route on c. With sessions, the connector accepts the
-// streams the relay opens for browsers' sessions (AcceptSession).
 func Prove(ctx context.Context, c *quic.Conn, mode string, signer crypto.Signer, key ed25519.PublicKey, sessions bool) (*Link, error) {
 	if mode != ModeStream && mode != ModeDatagram {
 		return nil, fmt.Errorf("unknown framing %q", mode)
@@ -270,12 +248,8 @@ func Admit(ctx context.Context, c *quic.Conn) (*Link, string, error) {
 	return l, RouteID(hello.Key), nil
 }
 
-// Sessions reports whether the connector accepts browsers' sessions.
 func (l *Link) Sessions() bool { return l.sessions }
 
-// OpenSession opens a stream to the connector on c for a browser's session
-// and writes the Origin the browser sent; the caller then carries the
-// session's bytes both ways, unread.
 func OpenSession(ctx context.Context, c *quic.Conn, origin string) (*quic.Stream, error) {
 	if len(origin) > MaxOrigin {
 		return nil, errors.New("origin too long")
@@ -284,7 +258,6 @@ func OpenSession(ctx context.Context, c *quic.Conn, origin string) (*quic.Stream
 	if err != nil {
 		return nil, err
 	}
-	// A connector that stops reading must not hold the relay past ctx.
 	_ = s.SetWriteDeadline(handshakeDeadline(ctx))
 	stop := context.AfterFunc(ctx, func() { _ = s.SetWriteDeadline(time.Now()) })
 	err = send(s, &msgSession{Origin: origin})
@@ -300,9 +273,6 @@ func OpenSession(ctx context.Context, c *quic.Conn, origin string) (*quic.Stream
 	return s, nil
 }
 
-// AcceptSession waits for the relay's next session stream on c, and returns
-// it with the Origin the relay reported and the reader of the session's
-// bytes, which goes on from the stream past that header.
 func AcceptSession(ctx context.Context, c *quic.Conn) (*quic.Stream, io.Reader, string, error) {
 	s, err := c.AcceptStream(ctx)
 	if err != nil {
@@ -311,8 +281,6 @@ func AcceptSession(ctx context.Context, c *quic.Conn) (*quic.Stream, io.Reader, 
 	if err := s.SetReadDeadline(handshakeDeadline(ctx)); err != nil {
 		return nil, nil, "", err
 	}
-	// The reader reads the session's bytes for as long as it lasts, so it
-	// is the session's own, not the pool's.
 	r := msgp.NewReaderSize(s, 4096)
 	r.SetMaxRecursionDepth(2)
 	r.SetMaxStringLength(MaxOrigin)
@@ -349,8 +317,7 @@ func (l *Link) Send(id uint32, p []byte) error {
 			datagramBufPool.Put(pooled)
 		}
 		if err != nil {
-			var large *quic.DatagramTooLargeError
-			if errors.As(err, &large) {
+			if large, ok := errors.AsType[*quic.DatagramTooLargeError](err); ok {
 				l.oversize.Do(func() {
 					slog.Warn("packet exceeds held datagram capacity", "packet_bytes", len(p), "capacity", large.MaxDatagramPayloadSize)
 				})
@@ -358,7 +325,7 @@ func (l *Link) Send(id uint32, p []byte) error {
 		}
 		return err
 	}
-	if len(p) > 65535-4 {
+	if len(p) > math.MaxUint16-4 {
 		return nil
 	}
 	l.mu.Lock()
@@ -389,16 +356,13 @@ func (l *Link) Receive(ctx context.Context) (uint32, []byte, error) {
 	return l.ReceiveInto(ctx, nil)
 }
 
-// ReceiveInto reads the next enveloped packet, reusing dst in stream mode when
-// its capacity is sufficient. The returned slice may alias dst. In stream
-// mode ctx is not consulted: a read ends when the link does.
 func (l *Link) ReceiveInto(ctx context.Context, dst []byte) (uint32, []byte, error) {
 	var b []byte
 	var err error
 	if l.mode == ModeDatagram {
 		b, err = l.conn.ReceiveDatagram(ctx)
 	} else {
-		b, err = readRecordInto(l.reader, 65535, dst)
+		b, err = readRecordInto(l.reader, math.MaxUint16, dst)
 	}
 	if err != nil {
 		return 0, nil, err
@@ -409,7 +373,6 @@ func (l *Link) ReceiveInto(ctx context.Context, dst []byte) (uint32, []byte, err
 	return binary.BigEndian.Uint32(b), b[4:], nil
 }
 
-// Confirm completes admission after the relay reserves the route ID.
 func (l *Link) Confirm() error {
 	if err := send(l.stream, &msgAdmitted{}); err != nil {
 		return err
@@ -419,10 +382,6 @@ func (l *Link) Confirm() error {
 
 func (l *Link) Close() error { return l.conn.CloseWithError(0, "") }
 
-// Ping measures one round trip on c: a hello for a throwaway key, timed to
-// the relay's challenge, which claims no route. The relay gives up on the
-// admission once c closes. Waiting for the challenge also confirms the
-// handshake before the caller closes c.
 func Ping(ctx context.Context, c *quic.Conn) (time.Duration, error) {
 	key, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -451,15 +410,8 @@ func Ping(ctx context.Context, c *quic.Conn) (time.Duration, error) {
 	return time.Since(start), nil
 }
 
-// Conn is the link's QUIC connection.
 func (l *Link) Conn() *quic.Conn { return l.conn }
 
-// ErrStatementRefused is Publish's error when the relay refuses the
-// statement: one the route's key didn't sign.
-var ErrStatementRefused = errors.New("the relay refused the statement")
-
-// Publish replaces the statement the relay serves for this link's route, on
-// a stream of its own, and waits for the relay to store it.
 func (l *Link) Publish(ctx context.Context, statement []byte) error {
 	if len(statement) == 0 || len(statement) > MaxStatement {
 		return fmt.Errorf("a statement holds 1 to %d bytes", MaxStatement)
@@ -482,8 +434,7 @@ func (l *Link) Publish(ctx context.Context, statement []byte) error {
 	defer putReader(r)
 	var stored msgStored
 	if err := stored.DecodeMsg(r); err != nil {
-		var refused *quic.StreamError
-		if errors.As(err, &refused) && refused.Remote && refused.ErrorCode == CodeBadStatement {
+		if refused, ok := errors.AsType[*quic.StreamError](err); ok && refused.Remote && refused.ErrorCode == CodeBadStatement {
 			return ErrStatementRefused
 		}
 		return ctxErr(ctx, err)
@@ -491,9 +442,6 @@ func (l *Link) Publish(ctx context.Context, statement []byte) error {
 	return nil
 }
 
-// AcceptStatement waits for a connector's next published statement and
-// acknowledges it once store has kept it; when store refuses it, so does the
-// stream. store owns the slice.
 func AcceptStatement(ctx context.Context, c *quic.Conn, store func([]byte) error) error {
 	s, err := c.AcceptStream(ctx)
 	if err != nil {

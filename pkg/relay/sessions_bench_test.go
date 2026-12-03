@@ -114,7 +114,7 @@ func BenchmarkSessionCarry(b *testing.B) {
 		}
 		ws.SetReadLimit(maxSessionMessage)
 		defer close(carryDone)
-		carry(req.Context(), ws, qstream, link.Context())
+		carry(req.Context(), ws, qstream, link)
 	}))
 	defer srv.Close()
 

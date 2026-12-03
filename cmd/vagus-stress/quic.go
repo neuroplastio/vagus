@@ -18,8 +18,6 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// quicRoute is one client route on the QUIC path: the route's ticket in its
-// SNI, a client's first flight for it, and the socket it leaves from.
 type quicRoute struct {
 	sni    string
 	flight [][]byte
@@ -27,18 +25,12 @@ type quicRoute struct {
 	index  uint32
 }
 
-// quic opens QUIC routes through the relay as clients' first flights do,
-// timing how fast it takes tickets and sets the routes up, then sends
-// packets on them at a rising rate and counts what the connectors deliver.
-// The packets after the Initials are QUIC short-header packets the relay
-// forwards unread, as it does a real connection's.
 func (r *rig) quic(ctx context.Context, w *watch) error {
 	public, err := net.ResolveUDPAddr("udp4", r.cfg.public)
 	if err != nil {
 		return fmt.Errorf("-public: %w", err)
 	}
 
-	// Tickets, as many at once as -parallel allows.
 	n := r.cfg.quicRoutes
 	logf("asking for %d tickets", n)
 	routes := make([]*quicRoute, n)
@@ -77,8 +69,6 @@ func (r *rig) quic(ctx context.Context, w *watch) error {
 		return errors.New("no tickets")
 	}
 
-	// Each route's first flight, from quic-go, and a socket of its own. A
-	// ticket lasts 30 seconds, so this must be quick.
 	logf("building %d first flights", len(routes))
 	errs := make([]error, len(routes))
 	for i, q := range routes {
@@ -104,9 +94,6 @@ func (r *rig) quic(ctx context.Context, w *watch) error {
 		return fmt.Errorf("first flights: %w", err)
 	}
 
-	// The flights, at most -parallel waiting for their route at once: how
-	// fast the relay decrypts Initials, reads their SNI and binds routes.
-	// All at once would measure the relay's socket buffer, not its rate.
 	logf("sending %d first flights, %d at a time", len(routes), r.cfg.parallel)
 	sp = begin()
 	for i, q := range routes {
@@ -133,7 +120,6 @@ func (r *rig) quic(ctx context.Context, w *watch) error {
 		return errors.New("no route opened: is -public the relay's public QUIC address, and the relay admitting with -allow-origins?")
 	}
 
-	// Which sockets have a route: those whose marked packet arrives.
 	r.sink.marking.Store(true)
 	for range 3 {
 		for _, q := range routes {
@@ -145,13 +131,7 @@ func (r *rig) quic(ctx context.Context, w *watch) error {
 	}
 	r.sink.marking.Store(false)
 	marked := r.sink.marked()
-	live := routes[:0]
-	for _, q := range routes {
-		if marked[q.index] {
-			live = append(live, q)
-		}
-	}
-	routes = live
+	routes = slices.DeleteFunc(routes, func(q *quicRoute) bool { return !marked[q.index] })
 	logf("%d routes carry packets", len(routes))
 	if len(routes) == 0 {
 		return errors.New("no route carries packets")
@@ -217,7 +197,6 @@ func (r *rig) quic(ctx context.Context, w *watch) error {
 		if res.Stopped != "" {
 			return nil
 		}
-		// Let the last step's packets drain before the next one counts.
 		if err := sleep(ctx, time.Second); err != nil {
 			return err
 		}
@@ -225,8 +204,6 @@ func (r *rig) quic(ctx context.Context, w *watch) error {
 	return nil
 }
 
-// packet is a QUIC short-header packet of size bytes carrying a route's
-// index, which the sink reads while it marks routes.
 func packet(index uint32, size int) []byte {
 	b := make([]byte, size)
 	_, _ = rand.Read(b)
@@ -235,8 +212,6 @@ func packet(index uint32, size int) []byte {
 	return b
 }
 
-// send writes packets on the routes at pps in all until ctx ends, from a
-// worker per core.
 func send(ctx context.Context, routes []*quicRoute, pps, size int, sent, errs *atomic.Int64) {
 	workers := min(runtime.NumCPU(), len(routes))
 	for w := range workers {
@@ -275,8 +250,6 @@ func send(ctx context.Context, routes []*quicRoute, pps, size int, sent, errs *a
 	}
 }
 
-// waitRoutes waits until want routes have brought an Initial, or for quiet
-// without a new one.
 func (k *sink) waitRoutes(ctx context.Context, want int, quiet time.Duration) {
 	lastCount, lastChange := -1, time.Now()
 	for ctx.Err() == nil {
@@ -293,8 +266,6 @@ func (k *sink) waitRoutes(ctx context.Context, want int, quiet time.Duration) {
 	}
 }
 
-// waitBelow waits until more than n routes have brought an Initial, or for
-// quiet without a new one.
 func (k *sink) waitBelow(ctx context.Context, n int, quiet time.Duration) {
 	lastCount, lastChange := -1, time.Now()
 	for ctx.Err() == nil {
@@ -311,7 +282,6 @@ func (k *sink) waitBelow(ctx context.Context, n int, quiet time.Duration) {
 	}
 }
 
-// opened is how many routes have brought an Initial, and when the last did.
 func (k *sink) opened() (int, time.Time) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
@@ -330,22 +300,17 @@ func (k *sink) marked() map[uint32]bool {
 	return maps.Clone(k.marks)
 }
 
-// firstFlight is the datagrams a quic-go client sends first to sni: its
-// Initials, captured, not sent.
 func firstFlight(ctx context.Context, sni string, to net.Addr) ([][]byte, error) {
 	c := &flightConn{wrote: make(chan struct{}), closed: make(chan struct{})}
 	tr := &quic.Transport{Conn: c}
 	ctx, cancel := context.WithCancel(ctx)
 	go func() {
-		// The handshake never goes past this flight, so there is no
-		// certificate to verify.
-		config := &tls.Config{ServerName: sni, NextProtos: []string{"h3"}, InsecureSkipVerify: true} //nolint:gosec
+		config := &tls.Config{ServerName: sni, NextProtos: []string{"h3"}, InsecureSkipVerify: true}
 		_, _ = tr.Dial(ctx, to, config, &quic.Config{})
 	}()
 	var err error
 	select {
 	case <-c.wrote:
-		// The rest of the flight follows at once.
 		err = sleep(ctx, 30*time.Millisecond)
 	case <-time.After(5 * time.Second):
 		err = errors.New("quic-go wrote no Initial")
@@ -372,8 +337,6 @@ func firstFlight(ctx context.Context, sni string, to net.Addr) ([][]byte, error)
 	return flight, nil
 }
 
-// flightConn is a net.PacketConn that keeps what is written to it and
-// delivers nothing.
 type flightConn struct {
 	mu        sync.Mutex
 	packets   [][]byte
