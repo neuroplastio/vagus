@@ -3,6 +3,7 @@ package relay_test
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"net"
 	"testing"
 	"time"
@@ -100,7 +101,9 @@ func TestConnectorRequiresPostQuantumKeyExchange(t *testing.T) {
 	defer func() { _ = ln.Close() }()
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
-	if _, err := connector.Probe(ctx, ln.Addr().String(), &tls.Config{ServerName: "control.test", RootCAs: roots, CurvePreferences: []tls.CurveID{tls.X25519}}); err == nil {
-		t.Fatal("probed a relay without " + protocol.KeyExchange.String())
+	_, err = connector.Probe(ctx, ln.Addr().String(), &tls.Config{ServerName: "control.test", RootCAs: roots, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}})
+	var te *quic.TransportError
+	if !errors.As(err, &te) || !te.ErrorCode.IsCryptoError() {
+		t.Fatalf("probe of a relay without %v: %v, want a TLS handshake failure", protocol.KeyExchange, err)
 	}
 }
