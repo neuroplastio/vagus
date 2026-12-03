@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"os"
 	"testing"
 
@@ -21,6 +22,8 @@ type vector struct {
 	RespPrologue     string `json:"resp_prologue"`
 	RespStatic       string `json:"resp_static"`
 	RespEphemeral    string `json:"resp_ephemeral"`
+	InitKEMSeed      string `json:"init_kem_seed"`
+	RespKEMRandom    string `json:"resp_kem_random"`
 	HandshakeHash    string `json:"handshake_hash"`
 	Messages         []struct {
 		Payload    string `json:"payload"`
@@ -46,20 +49,29 @@ func private(t *testing.T, s string) *ecdh.PrivateKey {
 	return k
 }
 
-// The cacophony vectors (public domain) for this one protocol.
+var update = flag.Bool("update", false, "rewrite the ciphertexts and handshake hash in testdata/nkhfs.json")
+
+// The vector's keys and payloads are cacophony's NK vector's, with an ML-KEM
+// seed and encapsulation randomness added. Its ciphertexts were checked
+// against a separate implementation of the hfs tokens built on a Noise core
+// that reproduces cacophony's NK vector.
 func TestVectors(t *testing.T) {
-	b, err := os.ReadFile("testdata/cacophony-nk.json")
+	const path = "testdata/nkhfs.json"
+	b, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var file struct{ Vectors []vector }
+	var file struct {
+		Vectors []vector `json:"vectors"`
+	}
 	if err := json.Unmarshal(b, &file); err != nil {
 		t.Fatal(err)
 	}
 	if len(file.Vectors) == 0 {
 		t.Fatal("no vectors")
 	}
-	for _, v := range file.Vectors {
+	for i := range file.Vectors {
+		v := &file.Vectors[i]
 		if v.Protocol != noise.Protocol {
 			t.Fatalf("vector for %s", v.Protocol)
 		}
@@ -68,9 +80,13 @@ func TestVectors(t *testing.T) {
 			t.Fatal("init_remote_static isn't resp_static's public key")
 		}
 		restore := noise.SetEphemerals(private(t, v.InitEphemeral), private(t, v.RespEphemeral))
+		restoreKEM := noise.SetKEM(unhex(t, v.InitKEMSeed), unhex(t, v.RespKEMRandom))
 		ini, hello, err := noise.Initiate(static.PublicKey(), unhex(t, v.InitPrologue), unhex(t, v.Messages[0].Payload))
 		if err != nil {
 			t.Fatal(err)
+		}
+		if *update {
+			v.Messages[0].Ciphertext = hex.EncodeToString(hello)
 		}
 		if got := hex.EncodeToString(hello); got != v.Messages[0].Ciphertext {
 			t.Fatalf("hello %s, want %s", got, v.Messages[0].Ciphertext)
@@ -85,12 +101,19 @@ func TestVectors(t *testing.T) {
 			t.Fatal(err)
 		}
 		restore()
+		restoreKEM()
+		if *update {
+			v.Messages[1].Ciphertext = hex.EncodeToString(reply)
+		}
 		if got := hex.EncodeToString(reply); got != v.Messages[1].Ciphertext {
 			t.Fatalf("reply %s, want %s", got, v.Messages[1].Ciphertext)
 		}
 		payload, it, err := ini.Finish(reply)
 		if err != nil || !bytes.Equal(payload, unhex(t, v.Messages[1].Payload)) {
 			t.Fatalf("finish: %v", err)
+		}
+		if *update {
+			v.HandshakeHash = hex.EncodeToString(it.HandshakeHash())
 		}
 		for _, tr := range []*noise.Transport{it, rt} {
 			if got := hex.EncodeToString(tr.HandshakeHash()); got != v.HandshakeHash {
@@ -107,13 +130,25 @@ func TestVectors(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := hex.EncodeToString(sealed); got != m.Ciphertext {
-				t.Fatalf("message %d: %s, want %s", n+2, got, m.Ciphertext)
+			if *update {
+				v.Messages[n+2].Ciphertext = hex.EncodeToString(sealed)
+			}
+			if got := hex.EncodeToString(sealed); got != v.Messages[n+2].Ciphertext {
+				t.Fatalf("message %d: %s, want %s", n+2, got, v.Messages[n+2].Ciphertext)
 			}
 			opened, err := recv.Open(nil, sealed)
 			if err != nil || !bytes.Equal(opened, unhex(t, m.Payload)) {
 				t.Fatalf("message %d opened %x, %v", n+2, opened, err)
 			}
+		}
+	}
+	if *update {
+		out, err := json.MarshalIndent(file, "", "  ")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, append(out, '\n'), 0o644); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

@@ -1,4 +1,11 @@
-// Package noise implements Noise_NK_25519_ChaChaPoly_SHA256 (revision 34).
+// Package noise implements Noise_NKhfs_25519+MLKEM768_ChaChaPoly_SHA256:
+// the NK pattern of the Noise framework (revision 34) with the KEM-based
+// hybrid forward secrecy extension (hfs, revision 1), using ML-KEM-768
+// (FIPS 203). A transport key depends on both an X25519 and an ML-KEM shared
+// secret, so recorded traffic stays sealed unless both are broken.
+//
+// The initiator's first payload is sealed under the X25519 secrets alone;
+// put nothing in it that must outlast X25519.
 package noise
 
 import (
@@ -6,6 +13,7 @@ import (
 	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/hkdf"
+	"crypto/mlkem"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
@@ -15,15 +23,19 @@ import (
 	"golang.org/x/crypto/chacha20poly1305"
 )
 
-const Protocol = "Noise_NK_25519_ChaChaPoly_SHA256"
+const Protocol = "Noise_NKhfs_25519+MLKEM768_ChaChaPoly_SHA256"
 
 const (
-	PublicKeySize = 32
-	MaxMessage    = 65535
-	Overhead      = chacha20poly1305.Overhead
-	MaxPlaintext  = MaxMessage - Overhead
-	HelloOverhead = PublicKeySize + Overhead
-	ReplyOverhead = PublicKeySize + Overhead
+	PublicKeySize     = 32
+	KEMPublicKeySize  = mlkem.EncapsulationKeySize768
+	KEMCiphertextSize = mlkem.CiphertextSize768
+	MaxMessage        = 65535
+	Overhead          = chacha20poly1305.Overhead
+	MaxPlaintext      = MaxMessage - Overhead
+	// The hello is e, the sealed e1 and the sealed payload; the reply is e,
+	// the sealed ekem1 and the sealed payload.
+	HelloOverhead = PublicKeySize + KEMPublicKeySize + 2*Overhead
+	ReplyOverhead = PublicKeySize + KEMCiphertextSize + 2*Overhead
 )
 
 var (
@@ -33,7 +45,14 @@ var (
 	errUsed           = errors.New("noise: handshake state already used")
 )
 
-var newEphemeral = func() (*ecdh.PrivateKey, error) { return ecdh.X25519().GenerateKey(rand.Reader) }
+var (
+	newEphemeral = func() (*ecdh.PrivateKey, error) { return ecdh.X25519().GenerateKey(rand.Reader) }
+	newKEM       = mlkem.GenerateKey768
+	encapsulate  = func(ek *mlkem.EncapsulationKey768) (sharedKey, ciphertext []byte, err error) {
+		sharedKey, ciphertext = ek.Encapsulate()
+		return sharedKey, ciphertext, nil
+	}
+)
 
 type cipherState struct {
 	aead  cipher.AEAD
@@ -84,7 +103,11 @@ type symmetric struct {
 
 func newSymmetric(prologue, responderStatic []byte) symmetric {
 	var s symmetric
-	copy(s.h[:], Protocol)
+	if len(Protocol) <= len(s.h) {
+		copy(s.h[:], Protocol)
+	} else {
+		s.h = sha256.Sum256([]byte(Protocol))
+	}
 	s.ck = s.h
 	s.mixHash(prologue)
 	s.mixHash(responderStatic)
@@ -164,8 +187,9 @@ func (t *Transport) Open(dst, message []byte) ([]byte, error) {
 func (t *Transport) HandshakeHash() []byte { return bytes.Clone(t.hash[:]) }
 
 type Initiator struct {
-	s symmetric
-	e *ecdh.PrivateKey
+	s  symmetric
+	e  *ecdh.PrivateKey
+	e1 *mlkem.DecapsulationKey768
 }
 
 func Initiate(responder *ecdh.PublicKey, prologue, payload []byte) (*Initiator, []byte, error) {
@@ -179,7 +203,11 @@ func Initiate(responder *ecdh.PublicKey, prologue, payload []byte) (*Initiator, 
 	if err != nil {
 		return nil, nil, err
 	}
-	i := &Initiator{s: newSymmetric(prologue, responder.Bytes()), e: e}
+	e1, err := newKEM()
+	if err != nil {
+		return nil, nil, err
+	}
+	i := &Initiator{s: newSymmetric(prologue, responder.Bytes()), e: e, e1: e1}
 	msg := append(make([]byte, 0, HelloOverhead+len(payload)), e.PublicKey().Bytes()...)
 	i.s.mixHash(e.PublicKey().Bytes())
 	es, err := e.ECDH(responder)
@@ -187,6 +215,10 @@ func Initiate(responder *ecdh.PublicKey, prologue, payload []byte) (*Initiator, 
 		return nil, nil, err
 	}
 	i.s.mixKey(es)
+	msg, err = i.s.encryptAndHash(msg, e1.EncapsulationKey().Bytes())
+	if err != nil {
+		return nil, nil, err
+	}
 	msg, err = i.s.encryptAndHash(msg, payload)
 	if err != nil {
 		return nil, nil, err
@@ -195,11 +227,11 @@ func Initiate(responder *ecdh.PublicKey, prologue, payload []byte) (*Initiator, 
 }
 
 func (i *Initiator) Finish(reply []byte) ([]byte, *Transport, error) {
-	e := i.e
+	e, e1 := i.e, i.e1
 	if e == nil {
 		return nil, nil, errUsed
 	}
-	i.e = nil
+	i.e, i.e1 = nil, nil
 	if len(reply) > MaxMessage {
 		return nil, nil, ErrTooLong
 	}
@@ -216,7 +248,16 @@ func (i *Initiator) Finish(reply []byte) ([]byte, *Transport, error) {
 		return nil, nil, ErrAuthentication
 	}
 	i.s.mixKey(ee)
-	payload, err := i.s.decryptAndHash(reply[PublicKeySize:])
+	ct, err := i.s.decryptAndHash(reply[PublicKeySize : PublicKeySize+KEMCiphertextSize+Overhead])
+	if err != nil {
+		return nil, nil, err
+	}
+	kem, err := e1.Decapsulate(ct)
+	if err != nil {
+		return nil, nil, ErrAuthentication
+	}
+	i.s.mixKey(kem)
+	payload, err := i.s.decryptAndHash(reply[PublicKeySize+KEMCiphertextSize+Overhead:])
 	if err != nil {
 		return nil, nil, err
 	}
@@ -229,6 +270,7 @@ func (i *Initiator) Finish(reply []byte) ([]byte, *Transport, error) {
 type Responder struct {
 	s      symmetric
 	re     *ecdh.PublicKey
+	re1    *mlkem.EncapsulationKey768
 	static int
 }
 
@@ -245,6 +287,7 @@ func Respond(statics []*ecdh.PrivateKey, prologue, hello []byte) (*Responder, []
 	if err != nil {
 		return nil, nil, ErrAuthentication
 	}
+	sealedKEM, sealedPayload := hello[PublicKeySize:PublicKeySize+KEMPublicKeySize+Overhead], hello[PublicKeySize+KEMPublicKeySize+Overhead:]
 	for n, static := range statics {
 		s := newSymmetric(prologue, static.PublicKey().Bytes())
 		s.mixHash(hello[:PublicKeySize])
@@ -253,21 +296,29 @@ func Respond(statics []*ecdh.PrivateKey, prologue, hello []byte) (*Responder, []
 			return nil, nil, ErrAuthentication
 		}
 		s.mixKey(es)
-		payload, err := s.decryptAndHash(hello[PublicKeySize:])
+		ek, err := s.decryptAndHash(sealedKEM)
 		if err != nil {
 			continue
 		}
-		return &Responder{s: s, re: re, static: n}, payload, nil
+		re1, err := mlkem.NewEncapsulationKey768(ek)
+		if err != nil {
+			return nil, nil, ErrAuthentication
+		}
+		payload, err := s.decryptAndHash(sealedPayload)
+		if err != nil {
+			return nil, nil, ErrAuthentication
+		}
+		return &Responder{s: s, re: re, re1: re1, static: n}, payload, nil
 	}
 	return nil, nil, ErrAuthentication
 }
 
 func (r *Responder) Reply(payload []byte) ([]byte, *Transport, error) {
-	re := r.re
+	re, re1 := r.re, r.re1
 	if re == nil {
 		return nil, nil, errUsed
 	}
-	r.re = nil
+	r.re, r.re1 = nil, nil
 	if len(payload) > MaxMessage-ReplyOverhead {
 		return nil, nil, ErrTooLong
 	}
@@ -282,6 +333,15 @@ func (r *Responder) Reply(payload []byte) ([]byte, *Transport, error) {
 		return nil, nil, err
 	}
 	r.s.mixKey(ee)
+	kem, ct, err := encapsulate(re1)
+	if err != nil {
+		return nil, nil, err
+	}
+	msg, err = r.s.encryptAndHash(msg, ct)
+	if err != nil {
+		return nil, nil, err
+	}
+	r.s.mixKey(kem)
 	msg, err = r.s.encryptAndHash(msg, payload)
 	if err != nil {
 		return nil, nil, err

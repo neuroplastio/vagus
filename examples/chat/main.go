@@ -209,8 +209,9 @@ func newWebTransport(leaves *pintls.Keyring, origin string, r *room) *webtranspo
 		GetCertificate: func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
 			return leaves.Certificate(time.Now()), nil
 		},
-		NextProtos: []string{http3.NextProtoH3},
-		MinVersion: tls.VersionTLS13,
+		NextProtos:       []string{http3.NextProtoH3},
+		MinVersion:       tls.VersionTLS13,
+		CurvePreferences: []tls.CurveID{tls.X25519MLKEM768},
 	}}
 	webtransport.ConfigureHTTP3Server(h3)
 	s := &webtransport.Server{

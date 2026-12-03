@@ -185,7 +185,7 @@ func Serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketCon
 	if suffix == "" || strings.ContainsAny(suffix, ":/* ") {
 		return fmt.Errorf("invalid routing domain %q", domain)
 	}
-	ln, err := quic.Listen(controlSocket, &tls.Config{Certificates: []tls.Certificate{certificate}, NextProtos: []string{protocol.ALPN}, MinVersion: tls.VersionTLS13}, protocol.Config())
+	ln, err := quic.Listen(controlSocket, &tls.Config{Certificates: []tls.Certificate{certificate}, NextProtos: []string{protocol.ALPN}, MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}}, protocol.Config())
 	if err != nil {
 		return err
 	}
@@ -210,7 +210,7 @@ func Serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketCon
 		if err != nil {
 			return err
 		}
-		server := &http.Server{Handler: handler, TLSConfig: &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS13}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
+		server := &http.Server{Handler: handler, TLSConfig: &tls.Config{Certificates: []tls.Certificate{certificate}, MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 8 * time.Second, WriteTimeout: 10 * time.Second, IdleTimeout: 30 * time.Second, MaxHeaderBytes: 8192, BaseContext: func(net.Listener) context.Context { return ctx }}
 		done := make(chan struct{})
 		go func() { defer close(done); cancel(server.ServeTLS(https, "", "")) }()
 		defer func() { _ = server.Close(); <-done }()

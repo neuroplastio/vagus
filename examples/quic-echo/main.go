@@ -59,7 +59,7 @@ func serve(ctx context.Context, args []string) error {
 		return errors.New("-leaf-dir required")
 	}
 	leaf := &reloading{dir: *dir}
-	ln, err := quic.ListenAddr(*listen, &tls.Config{GetCertificate: leaf.get, NextProtos: []string{alpn}, MinVersion: tls.VersionTLS13}, nil)
+	ln, err := quic.ListenAddr(*listen, &tls.Config{GetCertificate: leaf.get, NextProtos: []string{alpn}, MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}}, nil)
 	if err != nil {
 		return err
 	}

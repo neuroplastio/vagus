@@ -68,13 +68,15 @@ func verifySignature(cert *x509.Certificate, routeID string) error {
 	return errors.New("pin: leaf has no route extension")
 }
 
-// ClientConfig returns a TLS 1.3 client config pinned to routeID.
+// ClientConfig returns a TLS 1.3 client config pinned to routeID that
+// accepts only the hybrid post-quantum key exchange, X25519MLKEM768.
 func ClientConfig(routeID string, base *tls.Config) *tls.Config {
 	cfg := &tls.Config{}
 	if base != nil {
 		cfg = base.Clone()
 	}
 	cfg.MinVersion = tls.VersionTLS13
+	cfg.CurvePreferences = []tls.CurveID{tls.X25519MLKEM768}
 	cfg.InsecureSkipVerify = true
 	cfg.VerifyPeerCertificate = nil
 	cfg.VerifyConnection = func(cs tls.ConnectionState) error {

@@ -13,7 +13,7 @@ import (
 	"neuroplast.io/vagus/pkg/noise"
 )
 
-func prologue(route string) []byte { return []byte("vagus session v1\x00" + route) }
+func prologue(route string) []byte { return []byte("vagus session v2\x00" + route) }
 
 var errPath = errors.New("session: a path starts with / and holds at most MaxPath bytes")
 
@@ -21,18 +21,16 @@ func validPath(p string) bool {
 	return strings.HasPrefix(p, "/") && len(p) <= MaxPath
 }
 
-// Dial runs the initiator handshake on rw for route and path.
+// Dial runs the initiator handshake on rw for route and path. The path goes
+// in the first transport message, sealed under the ML-KEM secret as well as
+// the X25519 ones, rather than in the hello.
 func Dial(ctx context.Context, rw io.ReadWriteCloser, route string, key *ecdh.PublicKey, path string) (*Session, error) {
 	if !validPath(path) {
 		return nil, errPath
 	}
 	stop := context.AfterFunc(ctx, func() { abort(rw) })
 	defer stop()
-	var hello bytes.Buffer
-	if err := encode(&hello, &msgHello{Path: path}); err != nil {
-		return nil, err
-	}
-	ini, msg, err := noise.Initiate(key, prologue(route), hello.Bytes())
+	ini, msg, err := noise.Initiate(key, prologue(route), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -52,6 +50,17 @@ func Dial(ctx context.Context, rw io.ReadWriteCloser, route string, key *ecdh.Pu
 	if err := decode(payload, &welcome); err != nil {
 		return nil, err
 	}
+	var hello bytes.Buffer
+	if err := encode(&hello, &msgHello{Path: path}); err != nil {
+		return nil, err
+	}
+	sealed, err := t.Seal(nil, hello.Bytes())
+	if err != nil {
+		return nil, err
+	}
+	if err := writeRecord(rw, sealed); err != nil {
+		return nil, ctxErr(ctx, err)
+	}
 	if !stop() {
 		return nil, ctx.Err()
 	}
@@ -67,16 +76,9 @@ func Accept(ctx context.Context, rw io.ReadWriteCloser, route string, keys []*ec
 	if err != nil {
 		return nil, ctxErr(ctx, err)
 	}
-	res, payload, err := noise.Respond(keys, prologue(route), msg)
+	res, _, err := noise.Respond(keys, prologue(route), msg)
 	if err != nil {
 		return nil, err
-	}
-	var hello msgHello
-	if err := decode(payload, &hello); err != nil {
-		return nil, err
-	}
-	if !validPath(hello.Path) {
-		return nil, errPath
 	}
 	var welcome bytes.Buffer
 	if err := encode(&welcome, &msgWelcome{}); err != nil {
@@ -88,6 +90,21 @@ func Accept(ctx context.Context, rw io.ReadWriteCloser, route string, keys []*ec
 	}
 	if err := writeRecord(rw, reply); err != nil {
 		return nil, ctxErr(ctx, err)
+	}
+	msg, buf, err = readRecord(rw, buf)
+	if err != nil {
+		return nil, ctxErr(ctx, err)
+	}
+	opened, err := t.Open(nil, msg)
+	if err != nil {
+		return nil, err
+	}
+	var hello msgHello
+	if err := decode(opened, &hello); err != nil {
+		return nil, err
+	}
+	if !validPath(hello.Path) {
+		return nil, errPath
 	}
 	if !stop() {
 		return nil, ctx.Err()

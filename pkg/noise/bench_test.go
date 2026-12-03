@@ -15,7 +15,7 @@ func benchTransportPair(b *testing.B) (*noise.Transport, *noise.Transport) {
 	if err != nil {
 		b.Fatal(err)
 	}
-	prologue := []byte("vagus session v1\x00" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	prologue := []byte("vagus session v2\x00" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	ini, hello, err := noise.Initiate(static.PublicKey(), prologue, []byte("/app"))
 	if err != nil {
 		b.Fatal(err)
@@ -71,7 +71,7 @@ func BenchmarkHandshake(b *testing.B) {
 	}
 	statics := []*ecdh.PrivateKey{static}
 	pub := static.PublicKey()
-	prologue := []byte("vagus session v1\x00" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	prologue := []byte("vagus session v2\x00" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 	payload := []byte("/app")
 
 	b.ReportAllocs()
