@@ -69,34 +69,33 @@ func TestClientConfigAcceptsOnlyTheRoutesLeaf(t *testing.T) {
 	}
 }
 
-// A pinned dial agrees only to the hybrid post-quantum key exchange, even
-// when its base config asks for X25519 alone.
 func TestClientConfigRequiresPostQuantumKeyExchange(t *testing.T) {
 	id, route := identity(t)
 	leaf, err := pintls.NewLeaf(id, time.Now().Add(-time.Minute), pintls.LeafLifetime)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, c := range []struct {
+	for name, c := range map[string]struct {
 		server []tls.CurveID
 		ok     bool
-	}{{nil, true}, {[]tls.CurveID{tls.X25519}, false}} {
-		a, b := net.Pipe()
-		server := tls.Server(a, &tls.Config{Certificates: []tls.Certificate{*leaf}, MinVersion: tls.VersionTLS13, CurvePreferences: c.server})
-		go func() { _ = server.Handshake() }()
-		_ = b.SetDeadline(time.Now().Add(5 * time.Second))
-		client := tls.Client(b, pintls.ClientConfig(route, &tls.Config{CurvePreferences: []tls.CurveID{tls.X25519}}))
-		err := client.Handshake()
-		switch {
-		case c.ok && err != nil:
-			t.Fatal(err)
-		case c.ok && client.ConnectionState().CurveID != tls.X25519MLKEM768:
-			t.Fatalf("key exchange %v", client.ConnectionState().CurveID)
-		case !c.ok && err == nil:
-			t.Fatal("agreed to X25519 alone")
-		}
-		_ = a.Close()
-		_ = b.Close()
+	}{"default": {nil, true}, "x25519 only": {[]tls.CurveID{tls.X25519}, false}} {
+		t.Run(name, func(t *testing.T) {
+			a, b := net.Pipe()
+			defer func() { _ = a.Close(); _ = b.Close() }()
+			server := tls.Server(a, &tls.Config{Certificates: []tls.Certificate{*leaf}, MinVersion: tls.VersionTLS13, CurvePreferences: c.server})
+			go func() { _ = server.Handshake() }()
+			_ = b.SetDeadline(time.Now().Add(5 * time.Second))
+			client := tls.Client(b, pintls.ClientConfig(route, &tls.Config{CurvePreferences: []tls.CurveID{tls.X25519}}))
+			err := client.Handshake()
+			switch {
+			case c.ok && err != nil:
+				t.Fatal(err)
+			case c.ok && client.ConnectionState().CurveID != tls.X25519MLKEM768:
+				t.Fatalf("key exchange %v", client.ConnectionState().CurveID)
+			case !c.ok && err == nil:
+				t.Fatal("agreed to X25519 alone")
+			}
+		})
 	}
 }
 

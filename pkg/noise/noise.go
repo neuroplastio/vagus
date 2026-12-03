@@ -1,11 +1,6 @@
-// Package noise implements Noise_NKhfs_25519+MLKEM768_ChaChaPoly_SHA256:
-// the NK pattern of the Noise framework (revision 34) with the KEM-based
-// hybrid forward secrecy extension (hfs, revision 1), using ML-KEM-768
-// (FIPS 203). A transport key depends on both an X25519 and an ML-KEM shared
-// secret, so recorded traffic stays sealed unless both are broken.
-//
-// The initiator's first payload is sealed under the X25519 secrets alone;
-// put nothing in it that must outlast X25519.
+// Package noise implements Noise_NKhfs_25519+MLKEM768_ChaChaPoly_SHA256
+// (Noise revision 34 with the hfs extension, revision 1). The initiator's
+// first payload is sealed under X25519 alone.
 package noise
 
 import (
@@ -32,11 +27,14 @@ const (
 	MaxMessage        = 65535
 	Overhead          = chacha20poly1305.Overhead
 	MaxPlaintext      = MaxMessage - Overhead
-	// The hello is e, the sealed e1 and the sealed payload; the reply is e,
-	// the sealed ekem1 and the sealed payload.
-	HelloOverhead = PublicKeySize + KEMPublicKeySize + 2*Overhead
-	ReplyOverhead = PublicKeySize + KEMCiphertextSize + 2*Overhead
+	HelloOverhead     = helloKEMEnd + Overhead
+	ReplyOverhead     = replyKEMEnd + Overhead
+
+	helloKEMEnd = PublicKeySize + KEMPublicKeySize + Overhead
+	replyKEMEnd = PublicKeySize + KEMCiphertextSize + Overhead
 )
+
+var protocolHash = sha256.Sum256([]byte(Protocol))
 
 var (
 	ErrAuthentication = errors.New("noise: message authentication failed")
@@ -102,13 +100,7 @@ type symmetric struct {
 }
 
 func newSymmetric(prologue, responderStatic []byte) symmetric {
-	var s symmetric
-	if len(Protocol) <= len(s.h) {
-		copy(s.h[:], Protocol)
-	} else {
-		s.h = sha256.Sum256([]byte(Protocol))
-	}
-	s.ck = s.h
+	s := symmetric{ck: protocolHash, h: protocolHash}
 	s.mixHash(prologue)
 	s.mixHash(responderStatic)
 	return s
@@ -248,7 +240,7 @@ func (i *Initiator) Finish(reply []byte) ([]byte, *Transport, error) {
 		return nil, nil, ErrAuthentication
 	}
 	i.s.mixKey(ee)
-	ct, err := i.s.decryptAndHash(reply[PublicKeySize : PublicKeySize+KEMCiphertextSize+Overhead])
+	ct, err := i.s.decryptAndHash(reply[PublicKeySize:replyKEMEnd])
 	if err != nil {
 		return nil, nil, err
 	}
@@ -257,7 +249,7 @@ func (i *Initiator) Finish(reply []byte) ([]byte, *Transport, error) {
 		return nil, nil, ErrAuthentication
 	}
 	i.s.mixKey(kem)
-	payload, err := i.s.decryptAndHash(reply[PublicKeySize+KEMCiphertextSize+Overhead:])
+	payload, err := i.s.decryptAndHash(reply[replyKEMEnd:])
 	if err != nil {
 		return nil, nil, err
 	}
@@ -287,8 +279,11 @@ func Respond(statics []*ecdh.PrivateKey, prologue, hello []byte) (*Responder, []
 	if err != nil {
 		return nil, nil, ErrAuthentication
 	}
-	sealedKEM, sealedPayload := hello[PublicKeySize:PublicKeySize+KEMPublicKeySize+Overhead], hello[PublicKeySize+KEMPublicKeySize+Overhead:]
+	sealedKEM, sealedPayload := hello[PublicKeySize:helloKEMEnd], hello[helloKEMEnd:]
 	for n, static := range statics {
+		if static == nil || static.Curve() != ecdh.X25519() {
+			continue
+		}
 		s := newSymmetric(prologue, static.PublicKey().Bytes())
 		s.mixHash(hello[:PublicKeySize])
 		es, err := static.ECDH(re)

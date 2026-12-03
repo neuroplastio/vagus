@@ -8,13 +8,12 @@ import (
 	"time"
 
 	"github.com/quic-go/quic-go"
+	"neuroplast.io/vagus/pkg/connector"
 	"neuroplast.io/vagus/pkg/connector/protocol"
 	"neuroplast.io/vagus/pkg/relay"
 )
 
-// The relay's control link and HTTPS listener agree only to the hybrid
-// post-quantum key exchange: a client offering it gets it, and a client
-// offering X25519 alone is refused.
+// The control link and HTTPS listener agree only to X25519MLKEM768.
 func TestRelayRequiresPostQuantumKeyExchange(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
@@ -58,8 +57,7 @@ func TestRelayRequiresPostQuantumKeyExchange(t *testing.T) {
 			if got := conn.ConnectionState().TLS.CurveID; got != tls.X25519MLKEM768 {
 				t.Fatalf("control link key exchange %v", got)
 			}
-			// quic-go v0.59.0 can panic packing a close sent straight after
-			// the dial returns; a round trip first keeps the close clear of it.
+			// quic-go v0.59.0 can panic closing straight after the dial.
 			if _, err := protocol.Ping(ctx, conn); err != nil {
 				t.Fatal(err)
 			}
@@ -82,5 +80,19 @@ func TestRelayRequiresPostQuantumKeyExchange(t *testing.T) {
 				t.Fatalf("HTTPS key exchange %v", got)
 			}
 		})
+	}
+}
+
+func TestConnectorRequiresPostQuantumKeyExchange(t *testing.T) {
+	cert, roots := certificate(t, "control.test")
+	ln, err := quic.Listen(socket(t), &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{protocol.ALPN}, MinVersion: tls.VersionTLS13, CurvePreferences: []tls.CurveID{tls.X25519}}, protocol.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+	if _, err := connector.Probe(ctx, ln.Addr().String(), &tls.Config{ServerName: "control.test", RootCAs: roots, CurvePreferences: []tls.CurveID{tls.X25519}}); err == nil {
+		t.Fatal("probed a relay offering X25519 alone")
 	}
 }

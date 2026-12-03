@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"neuroplast.io/vagus/pkg/noise"
 	"neuroplast.io/vagus/pkg/session"
 )
 
@@ -249,5 +250,30 @@ func TestHandshakeBindsRouteAndKey(t *testing.T) {
 	a, _ := net.Pipe()
 	if _, err := session.Dial(context.Background(), a, route, k.PublicKey(), "no-slash"); err == nil {
 		t.Fatal("dialed a path without /")
+	}
+}
+
+func TestAcceptRefusesAHelloWithPayload(t *testing.T) {
+	k, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	_, hello, err := noise.Initiate(k.PublicKey(), nil, []byte("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	a, b := net.Pipe()
+	defer func() { _ = a.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	errc := make(chan error, 1)
+	go func() {
+		_, err := session.Accept(ctx, b, route, []*ecdh.PrivateKey{k})
+		_ = b.Close()
+		errc <- err
+	}()
+	record := append([]byte{byte(len(hello) >> 8), byte(len(hello))}, hello...)
+	if _, err := a.Write(record); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-errc; err == nil {
+		t.Fatal("accepted a hello with a payload")
 	}
 }

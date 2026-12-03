@@ -1,25 +1,28 @@
 package noise_test
 
 import (
+	"bytes"
+	"crypto/ecdh"
 	"crypto/hmac"
 	"crypto/mlkem"
 	"crypto/mlkem/mlkemtest"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
+	"slices"
 	"testing"
 
 	"golang.org/x/crypto/chacha20poly1305"
 	"golang.org/x/crypto/curve25519"
+	"neuroplast.io/vagus/pkg/noise"
 )
 
-// ref is a second implementation of the Noise handshake, written from the
-// framework's and the hfs extension's text as a token interpreter and sharing
-// no code with the package. It must reproduce cacophony's NK vector, which
-// checks its core, and the package's NKhfs vector, which then checks the
-// package's e1 and ekem1.
+// ref is a Noise token interpreter sharing no code with the package: it
+// checks its core on cacophony's NK vector, then the package's NKhfs vector.
 type ref struct {
 	ck, h, k []byte
 	n        uint64
@@ -34,7 +37,7 @@ func newRef(protocol string, prologue []byte) *ref {
 		sum := sha256.Sum256([]byte(protocol))
 		r.h = sum[:]
 	}
-	r.ck = append([]byte(nil), r.h...)
+	r.ck = bytes.Clone(r.h)
 	r.mixHash(prologue)
 	return r
 }
@@ -55,7 +58,7 @@ func refHKDF(ck, ikm []byte) ([]byte, []byte) {
 }
 
 func (r *ref) mixHash(data []byte) {
-	sum := sha256.Sum256(append(append([]byte(nil), r.h...), data...))
+	sum := sha256.Sum256(slices.Concat(r.h, data))
 	r.h = sum[:]
 }
 
@@ -115,22 +118,18 @@ func refPublic(t *testing.T, private []byte) []byte {
 	return refDH(t, private, curve25519.Basepoint)
 }
 
-// refRun plays a two-message pattern on the initiator's side, writing the
-// first message and reading the second, and on the responder's side,
-// reading the first and writing the second, from the vector's keys alone.
-// It returns both messages and the handshake hash.
+// refRun plays a two-message pattern from the vector's keys and returns both
+// messages and the handshake hash.
 func refRun(t *testing.T, v *vector, msg1, msg2 []string) (hello, reply []byte, hash string) {
 	t.Helper()
 	iPrologue, rPrologue := unhex(t, v.InitPrologue), unhex(t, v.RespPrologue)
 	ie, re, rs := unhex(t, v.InitEphemeral), unhex(t, v.RespEphemeral), unhex(t, v.RespStatic)
 	ini, res := newRef(v.Protocol, iPrologue), newRef(v.Protocol, rPrologue)
-	// <- s
 	ini.mixHash(unhex(t, v.InitRemoteStatic))
 	res.mixHash(refPublic(t, rs))
 
 	var ie1 *mlkem.DecapsulationKey768
 	var rie1 []byte
-	// The initiator writes the first message.
 	for _, tok := range msg1 {
 		switch tok {
 		case "e":
@@ -148,7 +147,6 @@ func refRun(t *testing.T, v *vector, msg1, msg2 []string) (hello, reply []byte, 
 		}
 	}
 	hello = append(hello, ini.encryptAndHash(t, unhex(t, v.Messages[0].Payload))...)
-	// The responder reads it.
 	rest := hello
 	var rie []byte
 	for _, tok := range msg1 {
@@ -167,7 +165,6 @@ func refRun(t *testing.T, v *vector, msg1, msg2 []string) (hello, reply []byte, 
 	if got := hex.EncodeToString(res.decryptAndHash(t, rest)); got != v.Messages[0].Payload {
 		t.Fatalf("reference read payload %s", got)
 	}
-	// The responder writes the second message.
 	for _, tok := range msg2 {
 		switch tok {
 		case "e":
@@ -189,7 +186,6 @@ func refRun(t *testing.T, v *vector, msg1, msg2 []string) (hello, reply []byte, 
 		}
 	}
 	reply = append(reply, res.encryptAndHash(t, unhex(t, v.Messages[1].Payload))...)
-	// The initiator reads it.
 	rest = reply
 	var ire []byte
 	for _, tok := range msg2 {
@@ -213,10 +209,27 @@ func refRun(t *testing.T, v *vector, msg1, msg2 []string) (hello, reply []byte, 
 	if got := hex.EncodeToString(ini.decryptAndHash(t, rest)); got != v.Messages[1].Payload {
 		t.Fatalf("reference read payload %s", got)
 	}
-	if hex.EncodeToString(ini.h) != hex.EncodeToString(res.h) {
+	if !bytes.Equal(ini.h, res.h) {
 		t.Fatal("reference: the two sides' handshake hashes differ")
 	}
 	return hello, reply, hex.EncodeToString(ini.h)
+}
+
+// A hello whose sealed e1 isn't a valid ML-KEM-768 key is refused, though
+// its tag checks out.
+func TestRespondRefusesAnInvalidKEMKey(t *testing.T) {
+	k, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	e, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	r := newRef(noise.Protocol, nil)
+	r.mixHash(k.PublicKey().Bytes())
+	hello := bytes.Clone(e.PublicKey().Bytes())
+	r.mixHash(hello)
+	r.mixKey(refDH(t, e.Bytes(), k.PublicKey().Bytes()))
+	hello = append(hello, r.encryptAndHash(t, bytes.Repeat([]byte{0xff}, mlkem.EncapsulationKeySize768))...)
+	hello = append(hello, r.encryptAndHash(t, nil)...)
+	if _, _, err := noise.Respond([]*ecdh.PrivateKey{k}, nil, hello); !errors.Is(err, noise.ErrAuthentication) {
+		t.Fatalf("respond: %v", err)
+	}
 }
 
 func TestReference(t *testing.T) {

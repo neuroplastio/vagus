@@ -15,15 +15,17 @@ import (
 
 func prologue(route string) []byte { return []byte("vagus session v2\x00" + route) }
 
-var errPath = errors.New("session: a path starts with / and holds at most MaxPath bytes")
+var (
+	errPath  = errors.New("session: a path starts with / and holds at most MaxPath bytes")
+	errHello = errors.New("session: the hello carries no payload")
+)
 
 func validPath(p string) bool {
 	return strings.HasPrefix(p, "/") && len(p) <= MaxPath
 }
 
-// Dial runs the initiator handshake on rw for route and path. The path goes
-// in the first transport message, sealed under the ML-KEM secret as well as
-// the X25519 ones, rather than in the hello.
+// Dial runs the initiator handshake on rw for route, then sends path as the
+// first transport message.
 func Dial(ctx context.Context, rw io.ReadWriteCloser, route string, key *ecdh.PublicKey, path string) (*Session, error) {
 	if !validPath(path) {
 		return nil, errPath
@@ -76,6 +78,9 @@ func Accept(ctx context.Context, rw io.ReadWriteCloser, route string, keys []*ec
 	if err != nil {
 		return nil, ctxErr(ctx, err)
 	}
+	if len(msg) != noise.HelloOverhead {
+		return nil, errHello
+	}
 	res, _, err := noise.Respond(keys, prologue(route), msg)
 	if err != nil {
 		return nil, err
@@ -95,7 +100,7 @@ func Accept(ctx context.Context, rw io.ReadWriteCloser, route string, keys []*ec
 	if err != nil {
 		return nil, ctxErr(ctx, err)
 	}
-	opened, err := t.Open(nil, msg)
+	opened, err := t.Open(msg[:0], msg)
 	if err != nil {
 		return nil, err
 	}

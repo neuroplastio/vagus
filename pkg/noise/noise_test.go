@@ -79,8 +79,8 @@ func TestVectors(t *testing.T) {
 		if !bytes.Equal(static.PublicKey().Bytes(), unhex(t, v.InitRemoteStatic)) {
 			t.Fatal("init_remote_static isn't resp_static's public key")
 		}
-		restore := noise.SetEphemerals(private(t, v.InitEphemeral), private(t, v.RespEphemeral))
-		restoreKEM := noise.SetKEM(unhex(t, v.InitKEMSeed), unhex(t, v.RespKEMRandom))
+		t.Cleanup(noise.SetEphemerals(private(t, v.InitEphemeral), private(t, v.RespEphemeral)))
+		t.Cleanup(noise.SetKEM(unhex(t, v.InitKEMSeed), unhex(t, v.RespKEMRandom)))
 		ini, hello, err := noise.Initiate(static.PublicKey(), unhex(t, v.InitPrologue), unhex(t, v.Messages[0].Payload))
 		if err != nil {
 			t.Fatal(err)
@@ -100,8 +100,6 @@ func TestVectors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		restore()
-		restoreKEM()
 		if *update {
 			v.Messages[1].Ciphertext = hex.EncodeToString(reply)
 		}
@@ -203,7 +201,7 @@ func TestTransportRefusesTampering(t *testing.T) {
 	k, _ := ecdh.X25519().GenerateKey(rand.Reader)
 	it, rt, _ := handshake(t, []*ecdh.PrivateKey{k}, k)
 	sealed, _ := it.Seal(nil, []byte("payload"))
-	bad := append([]byte(nil), sealed...)
+	bad := bytes.Clone(sealed)
 	bad[0] ^= 1
 	if _, err := rt.Open(nil, bad); !errors.Is(err, noise.ErrAuthentication) {
 		t.Fatalf("tampered: %v", err)
@@ -250,6 +248,55 @@ func FuzzFinish(f *testing.F) {
 		}
 		_, _, _ = ini.Finish(b)
 	})
+}
+
+func TestRespondRefusesTampering(t *testing.T) {
+	k, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	other, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	statics := []*ecdh.PrivateKey{nil, other, k}
+	_, hello, err := noise.Initiate(k.PublicKey(), nil, []byte("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, _, err := noise.Respond(statics, nil, hello); err != nil || res.Static() != 2 {
+		t.Fatalf("respond: %v", err)
+	}
+	bad := bytes.Clone(hello)
+	bad[len(bad)-1] ^= 1
+	if _, _, err := noise.Respond(statics, nil, bad); !errors.Is(err, noise.ErrAuthentication) {
+		t.Fatalf("a tampered payload: %v", err)
+	}
+	if _, _, err := noise.Respond(statics, nil, hello[:noise.HelloOverhead-1]); !errors.Is(err, noise.ErrAuthentication) {
+		t.Fatalf("a short hello: %v", err)
+	}
+}
+
+func TestFinishRefusesTampering(t *testing.T) {
+	k, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	for name, at := range map[string]int{"ekem1": noise.PublicKeySize + 1, "payload": -1} {
+		t.Run(name, func(t *testing.T) {
+			ini, hello, _ := noise.Initiate(k.PublicKey(), nil, nil)
+			res, _, err := noise.Respond([]*ecdh.PrivateKey{k}, nil, hello)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reply, _, err := res.Reply(nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if at < 0 {
+				at = len(reply) - 1
+			}
+			reply[at] ^= 1
+			if _, _, err := ini.Finish(reply); !errors.Is(err, noise.ErrAuthentication) {
+				t.Fatalf("finish: %v", err)
+			}
+		})
+	}
+	ini, _, _ := noise.Initiate(k.PublicKey(), nil, nil)
+	if _, _, err := ini.Finish(make([]byte, noise.ReplyOverhead-1)); !errors.Is(err, noise.ErrAuthentication) {
+		t.Fatalf("a short reply: %v", err)
+	}
 }
 
 // A handshake state is spent by its one Finish or Reply, even a failed one.
