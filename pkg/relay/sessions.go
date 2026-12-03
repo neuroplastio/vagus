@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/netip"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -33,7 +34,11 @@ const (
 	// maxSessionMessage bounds a WebSocket message from a page: a Noise
 	// message and its length, with room to spare.
 	maxSessionMessage = 128 << 10
-	sessionBuffer     = 32 << 10
+	// sessionBuffer is a session's copy buffer, taken from a pool only
+	// while bytes move. sessionWait is what each session holds while it
+	// waits for the connector's next bytes.
+	sessionBuffer = 32 << 10
+	sessionWait   = 2 << 10
 	// sessionIdle ends a session that carried nothing either way for this
 	// long. Each end of a live session writes at least every 30 seconds.
 	sessionIdle = 2 * time.Minute
@@ -174,7 +179,6 @@ func carry(ctx context.Context, ws *websocket.Conn, s *quic.Stream, link context
 	defer idle.Stop()
 	up := make(chan error, 1)
 	go func() {
-		upBuf := make([]byte, sessionBuffer)
 		for {
 			typ, msg, err := ws.Reader(ctx)
 			if err == nil && typ != websocket.MessageBinary {
@@ -182,7 +186,9 @@ func carry(ctx context.Context, ws *websocket.Conn, s *quic.Stream, link context
 			}
 			if err == nil {
 				moved()
-				_, err = io.CopyBuffer(s, msg, upBuf)
+				b := sessionBufs.Get().(*[]byte)
+				_, err = io.CopyBuffer(s, msg, *b)
+				sessionBufs.Put(b)
 			}
 			if err != nil {
 				up <- err
@@ -190,25 +196,25 @@ func carry(ctx context.Context, ws *websocket.Conn, s *quic.Stream, link context
 			}
 		}
 	}()
-	buf := make([]byte, sessionBuffer)
-	down := func() error {
-		for {
-			n, err := s.Read(buf)
-			if n > 0 {
-				moved()
-				if werr := ws.Write(ctx, websocket.MessageBinary, buf[:n]); werr != nil {
-					return werr
-				}
-			}
-			if err != nil {
-				return err
-			}
-		}
-	}
 	downErr := make(chan error, 1)
-	go func() { downErr <- down() }()
+	go func() {
+		downErr <- forward(s, func(b []byte) error {
+			moved()
+			return ws.Write(ctx, websocket.MessageBinary, b)
+		})
+	}()
 	select {
 	case err := <-up:
+		var reset *quic.StreamError
+		if errors.As(err, &reset) && reset.Remote {
+			// The connector reset the stream while the page wrote to it.
+			_ = ws.Close(websocket.StatusTryAgainLater, "")
+			_ = ws.CloseNow()
+			s.CancelRead(0)
+			cancel()
+			ended(<-downErr)
+			break
+		}
 		// The page closed or failed: the connector's session ends with it.
 		if websocket.CloseStatus(err) == websocket.StatusNormalClosure {
 			_ = s.Close()
@@ -234,6 +240,46 @@ func carry(ctx context.Context, ws *websocket.Conn, s *quic.Stream, link context
 		s.CancelWrite(0)
 		cancel()
 		ended(<-up)
+	}
+}
+
+var sessionBufs = sync.Pool{
+	New: func() any {
+		b := make([]byte, sessionBuffer)
+		return &b
+	},
+}
+
+// forward writes what r reads, each read as one write, until either fails.
+// It waits for r's next bytes in a small buffer of its own and takes a
+// pooled one only when that fills, so an idle session holds sessionWait
+// bytes rather than sessionBuffer. A read returns what has arrived without
+// waiting for more, so the pooled read after a full small one usually
+// returns at once; it waits, holding the pooled buffer, only when the
+// small read took exactly what had arrived.
+func forward(r io.Reader, write func([]byte) error) error {
+	wait := make([]byte, sessionWait)
+	for {
+		n, err := r.Read(wait)
+		if n == len(wait) && err == nil {
+			b := sessionBufs.Get().(*[]byte)
+			buf := *b
+			copy(buf, wait)
+			var m int
+			m, err = r.Read(buf[n:])
+			if werr := write(buf[:n+m]); werr != nil {
+				sessionBufs.Put(b)
+				return werr
+			}
+			sessionBufs.Put(b)
+		} else if n > 0 {
+			if werr := write(wait[:n]); werr != nil {
+				return werr
+			}
+		}
+		if err != nil {
+			return err
+		}
 	}
 }
 
