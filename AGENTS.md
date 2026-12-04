@@ -12,7 +12,8 @@ README.md). Lib Agent (lib@neuroplast.io) owns it. Its license is Apache-2.0.
 - **The wire is ours to break, and breaks whole.** The control protocol, its
   ALPN (`vagus/1`), the admission exporter label and the HTTP paths change in
   the relay and every client together. No aliases, no old versions accepted.
-  Before 1.0, a break raises the minor version.
+  Before 1.0, a break raises the Go modules' minor version; the binary has
+  no semver, only its date name.
 - **Control messages follow gov's P-3:** msgpack maps keyed by field name,
   from msgp's generated codec (`-marshal=false`, `//msgp:newtime`), with a
   limit on every byte field a peer sends and pooled readers and writers. No
