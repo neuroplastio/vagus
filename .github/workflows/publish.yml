@@ -40,7 +40,7 @@ jobs:
       - name: Package Linux relay
         run: |
           mkdir -p dist
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o dist/vagus ./cmd/vagus
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.commit=$GITHUB_SHA" -o dist/vagus ./cmd/vagus
           tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git show -s --format=%ct HEAD)" -C dist -czf vagus_linux_amd64.tar.gz vagus
       - name: Install release publisher
         run: |

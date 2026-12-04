@@ -18,7 +18,7 @@ Reaching a private service from a browser through a tailnet DERP relay stacks TL
 curl -fsSL https://vagus.neuroplast.io/install.sh | sh
 ```
 
-Installs the signed `vagus` binary (Linux and macOS, `amd64` and `arm64`) to `~/.local/bin`, verified against the pinned release key. Set `VAGUS_BINDIR` to change the target directory or `VAGUS_CHANNEL=dev` for development builds, or build from source with Go 1.27+ (`go build -o vagus ./cmd/vagus`).
+Installs the signed `vagus` binary (Linux and macOS, `amd64` and `arm64`) to `~/.local/bin`, verified against the pinned release key. Set `VAGUS_BINDIR` to change the target directory or `VAGUS_CHANNEL=dev` for development builds, or build from source with Go 1.27+ (`go build -o vagus ./cmd/vagus`). Check what you installed with `vagus version`.
 
 ## Trust
 

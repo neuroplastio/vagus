@@ -42,6 +42,8 @@ Install `vagus` into `/usr/local/bin` (see [Install](../README.md#install) for o
 curl -fsSL https://vagus.neuroplast.io/install.sh | sudo VAGUS_BINDIR=/usr/local/bin sh
 ```
 
+Check what you installed with `vagus version`.
+
 ### Relay unit
 
 Requires systemd 250+ for `LoadCredential`. Create `/etc/systemd/system/vagus-relay.service` and set `GOMEMLIMIT` to the RAM available to the relay process:
@@ -166,6 +168,10 @@ Dials the relay control port (15-second timeout), completes Ed25519 admission, p
 
 - `vagus keygen -out PATH` creates a new Ed25519 PKCS#8 PEM file (`0600`), refuses to overwrite an existing file, and prints the route ID to stdout.
 - `vagus bootstrap -dir DIR` creates a new `0700` directory (failing if it already exists) with `endpoint.pem` (`0600`) and a 7-day self-signed `control.key` (`0600`) and `control.pem` (`0644`, `CA:TRUE`) for `localhost`, `127.0.0.1`, and `::1`, and prints the route ID. For local development only.
+
+### `vagus version`
+
+Prints the build's version and commit, then the Go version and `os/arch`; `-version` and `--version` do the same. Release builds print their tag (`vagus v0.1.0 (commit 0123456789ab)`); other builds print the module version Go recorded, or `(devel)`, and the commit when Go recorded one.
 
 ## Framing modes
 

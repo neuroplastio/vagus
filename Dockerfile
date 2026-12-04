@@ -13,7 +13,11 @@ COPY pkg/handoff ./pkg/handoff
 COPY pkg/pin ./pkg/pin
 ARG TARGETOS
 ARG TARGETARCH
-RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath -o /out/vagus ./cmd/vagus
+# Stamped by release.yml for `vagus version`; the image has no .git to read.
+ARG VERSION
+ARG COMMIT
+RUN CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath \
+    -ldflags="-X main.version=$VERSION -X main.commit=$COMMIT" -o /out/vagus ./cmd/vagus
 # The connector's -leaf-dir: a volume mounted here starts owned by the
 # image's user.
 RUN mkdir /out/leaves

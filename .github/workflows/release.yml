@@ -57,7 +57,8 @@ jobs:
           for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
             os=${platform%/*} arch=${platform#*/}
             mkdir -p "build/$os/$arch"
-            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -ldflags="-s -w" \
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
+              -ldflags="-s -w -X main.version=$GITHUB_REF_NAME -X main.commit=$GITHUB_SHA" \
               -o "build/$os/$arch/vagus" ./cmd/vagus
             tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="$mtime" \
               -C "build/$os/$arch" -czf "dist/vagus_${os}_${arch}.tar.gz" vagus
@@ -136,6 +137,9 @@ jobs:
             org.opencontainers.image.licenses=Apache-2.0
           provenance: mode=max
           sbom: true
+          build-args: |
+            VERSION=${{ github.ref_name }}
+            COMMIT=${{ github.sha }}
       # A GitHub attestation as well, so `gh attestation verify` checks the
       # image against this repository and workflow.
       - uses: actions/attest-build-provenance@v3

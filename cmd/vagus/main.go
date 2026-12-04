@@ -71,9 +71,11 @@ func runMain() int {
 
 func run(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: vagus relay | connect | keygen | bootstrap | handoff (use -h after a command)")
+		return errors.New("usage: vagus relay | connect | keygen | bootstrap | handoff | version (use -h after a command)")
 	}
 	switch args[0] {
+	case "version", "-version", "--version":
+		return printVersion(os.Stdout)
 	case "handoff":
 		return nativeHandoff(ctx, args[1:])
 	case "bootstrap":
