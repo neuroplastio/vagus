@@ -36,17 +36,59 @@ Persist those lines in `/etc/sysctl.d/99-vagus.conf`.
 
 ## Binary and systemd
 
-Install `vagus` into `/usr/local/bin` (see [Install](../README.md#install) for options and building from source):
+On a systemd host, let [`engram follow`](https://github.com/neuroplastio/engram#keeping-a-host-on-a-channel) install vagus and keep it current. It is a service that watches one of vagus's channels on `pkg.neuroplast.io` (`stable` for releases, `dev` for every commit of main) and, for each newer build:
+
+1. checks the build's signed manifest against the pinned release key, and that it is newer than the installed one;
+2. installs it into `/var/lib/engram/<name>/builds/<commit>/`, points `/var/lib/engram/<name>/bin` at it, and keeps the build before;
+3. runs `systemctl restart` on vagus's unit, which waits for the relay to [drain](#supervision-failover-and-upgrades);
+4. checks that the unit is active and that its main process holds the sockets the config lists;
+5. if it isn't, puts the build before back and refuses the new one for good.
+
+Install engram as root, pinning the same release key that signs vagus:
 
 ```sh
-curl -fsSL https://vagus.neuroplast.io/install.sh | sudo VAGUS_BINDIR=/usr/local/bin sh
+signer='release@neuroplast.io namespaces="engram" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDCsEZcn1tiubvKQzEVs5pJ4QVXoFmSDtO+k6SdetUdf'
+curl -fsS https://pkg.neuroplast.io/engram/install.sh | ENGRAM_SIGNERS="$signer" sh -s -- engram /usr/local/bin
 ```
 
-Check what you installed with `vagus version`.
+Each program engram follows has a config, named for its follower (`engram-follow@<name>`). One keeps engram itself on its stable channel, so the follower updates itself:
+
+```ini
+# engram.conf
+url = https://pkg.neuroplast.io
+project = engram
+channel = stable
+signer = release@neuroplast.io namespaces="engram" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDCsEZcn1tiubvKQzEVs5pJ4QVXoFmSDtO+k6SdetUdf
+self = true
+```
+
+The relay's and the connector's configs are below, beside their units. Install the unit first and enable it without starting it: the follower's first restart starts it on the first build. Then, as root:
+
+```sh
+engram follow install engram.conf
+engram follow install vagus.conf
+journalctl -u engram-follow@vagus     # one line per decision
+/var/lib/engram/vagus/bin/vagus version
+```
+
+engram's README has the other keys (`delay`, `pause`, `interval`) and commands (`rollback`, `allow`, `check`). To install one build by hand instead, with no updates, run `curl -fsSL https://vagus.neuroplast.io/install.sh | sudo VAGUS_BINDIR=/usr/local/bin sh` (see [Install](../README.md#install)) and use `/usr/local/bin/vagus` in `ExecStart`.
 
 ### Relay unit
 
-Requires systemd 250+ for `LoadCredential`. Create `/etc/systemd/system/vagus-relay.service` and set `GOMEMLIMIT` to the RAM available to the relay process:
+Requires systemd 250+ for `LoadCredential`. The follower's config, `vagus.conf`, names the unit and every socket the relay listens on (`-public`, `-control` and `-https` below), and waits for the certificate before it installs anything:
+
+```ini
+# vagus.conf
+url = https://pkg.neuroplast.io
+project = vagus
+channel = stable
+signer = release@neuroplast.io namespaces="engram" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDCsEZcn1tiubvKQzEVs5pJ4QVXoFmSDtO+k6SdetUdf
+unit = vagus-relay.service
+listen = tcp:443 udp:443 udp:19451
+require = /etc/letsencrypt/live/control.relay.example.com/fullchain.pem
+```
+
+Create `/etc/systemd/system/vagus-relay.service`, set `GOMEMLIMIT` to the RAM available to the relay process, and run `systemctl daemon-reload && systemctl enable vagus-relay.service`:
 
 ```ini
 [Unit]
@@ -56,7 +98,7 @@ Wants=network-online.target
 
 [Service]
 Environment=GOMEMLIMIT=160MiB
-ExecStart=/usr/local/bin/vagus relay \
+ExecStart=/var/lib/engram/vagus/bin/vagus relay \
   -public 0.0.0.0:443 \
   -control 0.0.0.0:19451 \
   -https 0.0.0.0:443 \
@@ -75,6 +117,7 @@ PrivateTmp=yes
 PrivateDevices=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 Restart=on-failure
+# A restart drains: SIGINT, then up to -drain-timeout (1h) plus a margin.
 KillSignal=SIGINT
 TimeoutStopSec=65min
 RestartSec=2s
@@ -87,7 +130,20 @@ With certbot, add a deploy hook at `/etc/letsencrypt/renewal-hooks/deploy/vagus-
 
 ### Connector unit
 
-Create `/etc/vagus/endpoint.pem` with `sudo vagus keygen -out /etc/vagus/endpoint.pem`, create the `vagus` system user, add your service user to the `vagus` group (`sudo usermod -aG vagus your-service-user`), and install `/etc/systemd/system/vagus-connect.service`:
+Create `/etc/vagus/endpoint.pem` with any vagus build (`vagus keygen -out /etc/vagus/endpoint.pem`, for example from the by-hand install above), create the `vagus` system user, and add your service user to the `vagus` group (`sudo usermod -aG vagus your-service-user`). The connector's follower config, `vagus-connect.conf`, lists no sockets, because the connector only dials out. It waits for the key. Its `delay` holds each build until the relay, on the same channel, has had time to install it and finish draining: longer than the relay's `-drain-timeout` plus the follower's 5-minute interval.
+
+```ini
+# vagus-connect.conf
+url = https://pkg.neuroplast.io
+project = vagus
+channel = stable
+signer = release@neuroplast.io namespaces="engram" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDCsEZcn1tiubvKQzEVs5pJ4QVXoFmSDtO+k6SdetUdf
+unit = vagus-connect.service
+require = /etc/vagus/endpoint.pem
+delay = 90m
+```
+
+Install `/etc/systemd/system/vagus-connect.service`, run `systemctl daemon-reload && systemctl enable vagus-connect.service`, then `engram follow install vagus-connect.conf`:
 
 ```ini
 [Unit]
@@ -97,7 +153,7 @@ Wants=network-online.target
 StartLimitIntervalSec=0
 
 [Service]
-ExecStart=/usr/local/bin/vagus connect \
+ExecStart=/var/lib/engram/vagus-connect/bin/vagus connect \
   -relay control.relay.example.com:19451 \
   -identity %d/endpoint.pem \
   -backend 127.0.0.1:4443 \
@@ -195,7 +251,7 @@ If a new connector proves possession of an identity key already registered on th
 
 Each relay instance needs its own domain, DNS records, and non-wildcard certificate. Do not load-balance multiple relays behind one hostname: routes, tickets, statements, and handoff invitations exist only in process memory, so splitting traffic across instances breaks them. For failover, run a second relay under a separate domain (such as `relay-b.example.com`) and attach a second connector with the same identity key. Both relays serve the same route ID and pin, and clients can fail over between domains. Relays do not mesh.
 
-Before 1.0, minor versions may change the wire protocol, so upgrade the relay and connectors together. On the first `SIGINT` or `SIGTERM`, `vagus relay` starts a drain while continuing to admit and serve connections, then exits `0` once no client routes or browser sessions remain open, every open one has been silent in both directions for `-drain-idle` (default `10s`), or `-drain-timeout` (default `1h`) elapses. Connectors do not keep a drain open. A second `SIGINT` or `SIGTERM` exits immediately, and `vagus connect` exits immediately on the first signal. In systemd, set `KillSignal=SIGINT` and `TimeoutStopSec=65min` on the relay unit so restarts wait for the drain.
+A new build may change the wire protocol, and a relay and a connector on either side of the change can't talk, so upgrade them together: keep them on the same channel, relay first. The connector's `delay` above waits for the relay. A connector build that comes up before its relay has moved can't connect and exits, so its follower may refuse that build; `engram follow allow` takes it off the list. On the first `SIGINT` or `SIGTERM`, `vagus relay` starts a drain while continuing to admit and serve connections, then exits `0` once no client routes or browser sessions remain open, every open one has been silent in both directions for `-drain-idle` (default `10s`), or `-drain-timeout` (default `1h`) elapses. Connectors do not keep a drain open. A second `SIGINT` or `SIGTERM` exits immediately, and `vagus connect` exits immediately on the first signal. In systemd, set `KillSignal=SIGINT` and `TimeoutStopSec=65min` (more than `-drain-timeout`) on the relay unit so restarts wait for the drain, including the follower's: it waits as long as the restart takes, and its health check starts when the restart returns.
 
 ## Incident recovery
 

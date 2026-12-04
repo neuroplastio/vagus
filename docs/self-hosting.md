@@ -11,7 +11,7 @@ Deploy a vagus relay on a Linux server and attach a private service behind it. R
 
 Requirements: a Linux server with a public IP, open UDP and HTTPS ports, and a DNS zone where you can create `A`, `AAAA`, and `CAA` records. The relay needs no database and stores nothing on disk besides its TLS certificate and key.
 
-For systemd unit files and tuning, see [Operations](operations.md#binary-and-systemd). For an OpenTofu cloud VM walkthrough, see [AWS Lightsail](aws-lightsail.md).
+For systemd units that `engram follow` keeps on a release channel, and for tuning, see [Operations](operations.md#binary-and-systemd). For an OpenTofu cloud VM walkthrough, see [AWS Lightsail](aws-lightsail.md).
 
 ## 1. DNS
 

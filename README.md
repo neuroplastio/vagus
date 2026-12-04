@@ -43,4 +43,4 @@ See [Security and threat model](docs/security.md) for the full analysis.
 
 ## Status
 
-Pre-1.0. Minor versions may break wire compatibility, so upgrade relays and connectors together. Run tests with `mise install && mise exec -- make check`. Report vulnerabilities to [security@neuroplast.io](mailto:security@neuroplast.io) ([security policy](https://github.com/neuroplastio/.github/blob/main/SECURITY.md)). Licensed under [Apache-2.0](LICENSE).
+The wire protocol may still change between builds, so upgrade relays and connectors together. Run tests with `mise install && mise exec -- make check`. Report vulnerabilities to [security@neuroplast.io](mailto:security@neuroplast.io) ([security policy](https://github.com/neuroplastio/.github/blob/main/SECURITY.md)). Licensed under [Apache-2.0](LICENSE).

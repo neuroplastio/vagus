@@ -128,13 +128,15 @@ output "ipv6" {
 
 ## 2. First-boot launch template
 
-Save the following next to `main.tf` as `relay-launch.sh.tftpl`. On first boot it raises kernel UDP socket buffers, installs and verifies the signed `vagus` binary, waits for DNS to resolve to the attached static IP to fetch a Let's Encrypt certificate, and starts `vagus-relay.service`:
+Save the following next to `main.tf` as `relay-launch.sh.tftpl`. On first boot it raises kernel UDP socket buffers, waits for DNS to resolve to the attached static IP to fetch a Let's Encrypt certificate, and installs [`engram follow`](operations.md#binary-and-systemd), which installs the newest signed `vagus` build from the stable channel, starts `vagus-relay.service`, and keeps it current from then on:
 
 ```sh
 #!/bin/sh
 set -eu
 domain='${domain}'
 email='${email}'
+# vagus's release key; it signs engram's builds too.
+signer='release@neuroplast.io namespaces="engram" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDCsEZcn1tiubvKQzEVs5pJ4QVXoFmSDtO+k6SdetUdf'
 
 apt-get update
 apt-get install -y certbot curl openssh-client
@@ -145,9 +147,6 @@ net.core.rmem_max = 7500000
 net.core.wmem_max = 7500000
 SYSCTL
 sysctl --system
-
-# Install vagus and verify its signature against the release key.
-curl -fsSL https://vagus.neuroplast.io/install.sh | VAGUS_BINDIR=/usr/local/bin sh
 
 # Retry certbot until DNS resolves to the attached static IP.
 until certbot certonly --standalone --non-interactive --agree-tos \
@@ -166,7 +165,7 @@ Wants=network-online.target
 
 [Service]
 Environment=GOMEMLIMIT=160MiB
-ExecStart=/usr/local/bin/vagus relay -public 0.0.0.0:443 -control 0.0.0.0:19451 -https 0.0.0.0:443 -domain $domain -cert %d/control.pem -key %d/control.key
+ExecStart=/var/lib/engram/vagus/bin/vagus relay -public 0.0.0.0:443 -control 0.0.0.0:19451 -https 0.0.0.0:443 -domain $domain -cert %d/control.pem -key %d/control.key
 LoadCredential=control.pem:/etc/letsencrypt/live/control.$domain/fullchain.pem
 LoadCredential=control.key:/etc/letsencrypt/live/control.$domain/privkey.pem
 DynamicUser=yes
@@ -187,7 +186,29 @@ RestartSec=2s
 WantedBy=multi-user.target
 UNIT
 systemctl daemon-reload
-systemctl enable --now vagus-relay.service
+# Enabled, not started: the follower's first restart starts it.
+systemctl enable vagus-relay.service
+
+mkdir -p /etc/vagus
+cat > /etc/vagus/engram.conf <<CONF
+url = https://pkg.neuroplast.io
+project = engram
+channel = stable
+signer = $signer
+self = true
+CONF
+cat > /etc/vagus/vagus.conf <<CONF
+url = https://pkg.neuroplast.io
+project = vagus
+channel = stable
+signer = $signer
+unit = vagus-relay.service
+listen = tcp:443 udp:443 udp:19451
+CONF
+curl -fsS https://pkg.neuroplast.io/engram/install.sh |
+  ENGRAM_SIGNERS="$signer" sh -s -- engram /usr/local/bin
+/usr/local/bin/engram follow install /etc/vagus/engram.conf
+/usr/local/bin/engram follow install /etc/vagus/vagus.conf
 ```
 
 Adjust `GOMEMLIMIT` if you change `var.bundle` to an instance larger than 512 MB.
@@ -201,7 +222,7 @@ tofu init
 tofu apply -var domain=relay.example.com -var acme_email=you@example.com
 ```
 
-Create `A` records for `control.relay.example.com` and `*.relay.example.com` using the `ipv4` output, and `AAAA` records using the `ipv6` output (Lightsail static IPs are IPv4-only, so update `AAAA` whenever you replace the instance). Within a minute of DNS propagation, the first-boot script completes ACME issuance and starts `vagus-relay.service`.
+Create `A` records for `control.relay.example.com` and `*.relay.example.com` using the `ipv4` output, and `AAAA` records using the `ipv6` output (Lightsail static IPs are IPv4-only, so update `AAAA` whenever you replace the instance). Within a minute of DNS propagation, the first-boot script completes ACME issuance and the follower starts `vagus-relay.service`. `journalctl -u engram-follow@vagus` shows what it installed, and each newer build is installed the same way, after the relay drains.
 
 From there, pin issuance with a CAA record and attach a service following [Self-hosting](self-hosting.md#5-attach-a-service).
 
