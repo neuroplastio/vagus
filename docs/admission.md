@@ -13,21 +13,26 @@ Enabling `-allow-origins` makes routing ticket-only for all clients. The relay o
 
 ## Relay setup
 
-In the [Compose example](../examples/compose/docker-compose.yaml), the relay already listens for HTTPS on TCP port `443`. Set `ADMISSION_ORIGINS` to turn on ticket-only routing:
+Enable browser admission on `vagus relay` with `-https` and `-allow-origins`:
 
 ```sh
-export RELAY_DOMAIN=relay.example.com
-export ADMISSION_ORIGINS=https://app.example.com,https://admin.example.com
-docker compose up -d relay
+vagus relay \
+  -public 0.0.0.0:443 \
+  -control 0.0.0.0:19451 \
+  -https 0.0.0.0:443 \
+  -domain relay.example.com \
+  -allow-origins https://app.example.com,https://admin.example.com \
+  -cert control.pem \
+  -key control.key
 ```
 
-The relay uses `CONTROL_CERT` and `CONTROL_KEY` for both HTTPS and connector control links (for example `control.relay.example.com`), so browsers must trust the certificate via Web PKI.
+The relay uses `-cert` and `-key` for both HTTPS and connector control links (for example `control.relay.example.com`), so browsers must trust the certificate via Web PKI.
 
 Expose TCP `443` alongside the public UDP port, route both directly to the same relay process, and preserve the client's real IP address. The relay binds tickets to the TCP peer address and ignores `X-Forwarded-For` or similar headers. Putting HTTPS behind a CDN or splitting TCP and UDP across IPv4/IPv6 breaks IP binding.
 
 Configure DNS so `<ticket>.<route-id>.<domain>` resolves to the relay (verify two-label wildcard support with your DNS provider, or add a wildcard under `<route-id>.<domain>`). Application TLS still terminates at your service, which must accept the ticketed SNI and HTTP authority. Pinned leaves (`vagus connect -leaf-dir`) do not require a hostname match; clients that opt out of pinning need a CA-trusted certificate covering `*.<route-id>.<domain>`.
 
-For CLI deployments, pass `-https=:443 -allow-origins=https://app.example.com` (or `-admission=:19453 -allow-origins=...` without `-https`). Override the default rate limit with `-admission-rate=N`. Origins must be exact serialized origins (scheme, host, and non-default port) with no paths, trailing slashes, or wildcards. HTTP loopback origins (`http://localhost`, `http://127.0.0.1`, `http://[::1]`) are allowed for local development. Embedded Go relays configure `relay.Options.HTTPS` and `relay.Options.Admission`.
+To run admission without `-https`, pass `-admission :19453 -allow-origins ...`. Override the default rate limit with `-admission-rate N`. Origins must be exact serialized origins (scheme, host, and non-default port) with no paths, trailing slashes, or wildcards. HTTP loopback origins (`http://localhost`, `http://127.0.0.1`, `http://[::1]`) are allowed for local development. In [Docker Compose](../examples/compose/docker-compose.yaml), set `ADMISSION_ORIGINS`. Embedded Go relays configure `relay.Options.HTTPS` and `relay.Options.Admission`.
 
 ## Client usage
 

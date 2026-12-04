@@ -7,7 +7,7 @@ description: Runtime reference for vagus relay and vagus connect, including bina
 
 # Operations
 
-Deployment and runtime reference for `vagus relay` and `vagus connect`. For a Docker Compose setup on a public Linux server, see [Self-hosting](self-hosting.md). For an AWS Lightsail walkthrough, see [AWS Lightsail](aws-lightsail.md).
+Deployment and runtime reference for `vagus relay` and `vagus connect`. For a step-by-step deployment guide (including Docker Compose), see [Self-hosting](self-hosting.md). For an AWS Lightsail walkthrough, see [AWS Lightsail](aws-lightsail.md).
 
 ## Ports and boundaries
 
@@ -36,17 +36,11 @@ Persist those lines in `/etc/sysctl.d/99-vagus.conf`.
 
 ## Binary and systemd
 
-Signed binaries for Linux and macOS (`amd64` and `arm64`) are published on `pkg.neuroplast.io` and verified against the release key pinned in `.github/workflows/release.yml`:
+Install `vagus` into `/usr/local/bin` (see [Install](../README.md#install) for options and building from source):
 
 ```sh
-curl -fsSO https://pkg.neuroplast.io/engram/install.sh
-ENGRAM_PROJECT=vagus \
-ENGRAM_SIGNERS='release@neuroplast.io namespaces="engram" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDCsEZcn1tiubvKQzEVs5pJ4QVXoFmSDtO+k6SdetUdf' \
-  sh install.sh vagus ./bin
-sudo install -m 0755 ./bin/vagus /usr/local/bin/vagus
+curl -fsSL https://vagus.neuroplast.io/install.sh | sudo VAGUS_BINDIR=/usr/local/bin sh
 ```
-
-Or build from source with Go 1.27 (`go build -o vagus ./cmd/vagus`).
 
 ### Relay unit
 
@@ -79,6 +73,8 @@ PrivateTmp=yes
 PrivateDevices=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 Restart=on-failure
+KillSignal=SIGINT
+TimeoutStopSec=65min
 RestartSec=2s
 
 [Install]

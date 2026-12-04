@@ -147,10 +147,7 @@ SYSCTL
 sysctl --system
 
 # Install vagus and verify its signature against the release key.
-curl -fsS https://pkg.neuroplast.io/engram/install.sh -o /tmp/engram-install.sh
-ENGRAM_PROJECT=vagus \
-ENGRAM_SIGNERS='release@neuroplast.io namespaces="engram" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDCsEZcn1tiubvKQzEVs5pJ4QVXoFmSDtO+k6SdetUdf' \
-  sh /tmp/engram-install.sh vagus /usr/local/bin
+curl -fsSL https://vagus.neuroplast.io/install.sh | VAGUS_BINDIR=/usr/local/bin sh
 
 # Retry certbot until DNS resolves to the attached static IP.
 until certbot certonly --standalone --non-interactive --agree-tos \
@@ -182,6 +179,8 @@ PrivateTmp=yes
 PrivateDevices=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 Restart=on-failure
+KillSignal=SIGINT
+TimeoutStopSec=65min
 RestartSec=2s
 
 [Install]

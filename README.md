@@ -12,6 +12,14 @@ Reaching a private service from a browser through a tailnet DERP relay stacks TL
 <!-- docs:figure text=docs/relay.ans text-narrow=docs/relay-tall.ans svg-narrow=docs/relay-tall.svg -->
 ![An end-to-end TLS connection runs unbroken from Client (Browser or QUIC) through vagus relay, inside an outbound QUIC tunnel (vagus/1) crossing into the private network behind NAT, through vagus connect, and terminates at Service. The relay never decrypts application traffic.](docs/relay.svg)
 
+## Install
+
+```sh
+curl -fsSL https://vagus.neuroplast.io/install.sh | sh
+```
+
+Installs the signed `vagus` binary (Linux and macOS, `amd64` and `arm64`) to `~/.local/bin`, verified against the pinned release key. Set `VAGUS_BINDIR` to change the target directory or `VAGUS_CHANNEL=dev` for development builds, or build from source with Go 1.27+ (`go build -o vagus ./cmd/vagus`).
+
 ## Trust
 
 With certificate pinning enabled (the default in vagus clients), application TLS terminates at the service. Comparing what each relay sees and can do:

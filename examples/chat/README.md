@@ -4,32 +4,21 @@ A browser chat room behind a vagus relay. One Go binary embeds `pkg/connector`, 
 
 ## Run locally
 
-Requires Docker and a WebTransport-capable browser such as Chromium. From the repository root, generate local credentials and start a relay container:
+Requires `vagus` on `PATH` (see [Install](../../README.md#install)), Go 1.27+, and a WebTransport-capable browser such as Chromium. From the repository root:
 
 ```sh
 state="$(mktemp -d)"
-docker run --rm --user "$(id -u):$(id -g)" \
-  -v "$state:/state" \
-  ghcr.io/neuroplastio/vagus bootstrap -dir /state/local
-
-docker run -d --name vagus-relay --user "$(id -u):$(id -g)" \
-  -p 127.0.0.1:19452:19452/udp \
-  -p 127.0.0.1:19451:19451/udp \
-  -v "$state/local:/state:ro" \
-  ghcr.io/neuroplastio/vagus relay \
-    -public :19452 -control :19451 \
-    -domain relay.test \
-    -cert /state/control.pem -key /state/control.key
+vagus bootstrap -dir "$state/local"
+vagus relay -public 127.0.0.1:19452 -control 127.0.0.1:19451 \
+  -domain relay.test -cert "$state/local/control.pem" -key "$state/local/control.key" &
+relay_pid=$!
 ```
 
-In a second terminal from the repository root, start the chat room with the identity key created by `bootstrap` (`--network host` binds `localhost:8080` directly so the browser's `Origin` header matches; on macOS, enable host networking in Docker Desktop or run `go run .` directly with Go 1.27):
+In a second terminal, start the chat room with the identity key created by `bootstrap`:
 
 ```sh
-docker run --rm --network host \
-  -v "$PWD:/src:ro" \
-  -v "$state/local:/state:ro" \
-  -w /src/examples/chat \
-  golang:1.27 go run . -identity /state/endpoint.pem -ca /state/control.pem
+cd examples/chat
+go run . -identity "$state/local/endpoint.pem" -ca "$state/local/control.pem"
 ```
 
 It prints `admitted` along with its hostname and the local page URL. Open the page in Chromium with `*.relay.test` mapped to loopback:
@@ -38,10 +27,10 @@ It prints `admitted` along with its hostname and the local page URL. Open the pa
 chromium --host-resolver-rules="MAP *.relay.test 127.0.0.1" http://localhost:8080
 ```
 
-Open a second tab at `http://localhost:8080` to chat between tabs. When done, press Ctrl-C in the chat terminal and remove the relay container and temp directory:
+Open a second tab at `http://localhost:8080` to chat between tabs. When done, press Ctrl-C in the chat terminal and stop the relay:
 
 ```sh
-docker rm -f vagus-relay
+kill "$relay_pid"
 rm -rf -- "$state"
 ```
 
@@ -50,14 +39,8 @@ rm -rf -- "$state"
 With a deployed relay ([Self-hosting](../../docs/self-hosting.md)), pass your identity key, relay address, and domain (omit `-ca` when the relay has a publicly trusted certificate):
 
 ```sh
-docker run --rm --network host \
-  -v "$PWD:/src:ro" \
-  -v "$PWD/endpoint.pem:/keys/endpoint.pem:ro" \
-  -w /src/examples/chat \
-  golang:1.27 go run . \
-    -identity /keys/endpoint.pem \
-    -relay control.relay.example.com:19451 \
-    -domain relay.example.com -public-port 443
+go run . -identity endpoint.pem -relay control.relay.example.com:19451 \
+  -domain relay.example.com -public-port 443
 ```
 
 To host the HTML page on another origin, change `-http` so the room's `Origin` check matches it.

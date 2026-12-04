@@ -84,12 +84,9 @@ Forwarding is small and allocation-free, so NIC bandwidth, kernel UDP processing
 Run it against a dedicated test relay started with browser admission, no Turnstile secret, and `-disable-per-source-limits` (so the load generator does not trip per-IP caps):
 
 ```sh
-docker run -d --name vagus-relay --network host \
-  -v /path/to/keys:/keys:ro \
-  ghcr.io/neuroplastio/vagus relay \
-    -public 0.0.0.0:443 -control 0.0.0.0:19451 -domain stress.example.com \
-    -cert /keys/cert.pem -key /keys/key.pem -https :443 \
-    -allow-origins https://stress.example -disable-per-source-limits
+vagus relay -public 0.0.0.0:443 -control 0.0.0.0:19451 -domain stress.example.com \
+  -cert cert.pem -key key.pem -https :443 -allow-origins https://stress.example \
+  -disable-per-source-limits
 ```
 
 Run `vagus-stress` from a second VM in the same region with at least twice the relay's cores (the load generator runs both ends of every connection). `-ssh` samples relay CPU, memory, open files, network counters, and UDP receive errors once per second:

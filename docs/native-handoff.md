@@ -24,16 +24,12 @@ Anyone with the full invitation URL can redeem it repeatedly until it expires, s
 Enable native handoff on a relay with `-native-handoff`. It shares the relay's HTTPS listener and certificate with route statements and [browser admission](admission.md):
 
 ```sh
-docker run -d --name vagus-relay \
-  -p 443:443/udp -p 19451:19451/udp -p 443:443/tcp \
-  -v /path/to/keys:/keys:ro \
-  ghcr.io/neuroplastio/vagus relay \
-    -public=:443 -control=:19451 -domain=relay.example.com \
-    -https=:443 -allow-origins=https://app.example.com -native-handoff \
-    -cert=/keys/control.pem -key=/keys/control.key
+vagus relay -public :443 -control :19451 -domain relay.example.com \
+  -https :443 -allow-origins https://app.example.com -native-handoff \
+  -cert control.pem -key control.key
 ```
 
-To run native handoff without browser admission, pass `-https=:443 -native-handoff` and omit `-allow-origins`.
+To run native handoff without browser admission, pass `-https :443 -native-handoff` and omit `-allow-origins`.
 
 Handoff offers and redemptions use `POST /v1/handoffs`. The handler rejects any request with an `Origin` header so web pages cannot call it.
 
@@ -42,11 +38,7 @@ In Docker Compose (`examples/compose`), set `NATIVE_HANDOFF=true` (the HTTPS lis
 To run handoff standalone without a relay:
 
 ```sh
-docker run -d --name vagus-handoff \
-  -p 8443:8443/tcp \
-  -v /path/to/keys:/keys:ro \
-  ghcr.io/neuroplastio/vagus handoff serve \
-    -listen :8443 -cert /keys/service.pem -key /keys/service.key
+vagus handoff serve -listen :8443 -cert service.pem -key service.key
 ```
 
 ## Offer and resolve from the CLI
@@ -54,15 +46,13 @@ docker run -d --name vagus-handoff \
 On the offering machine, pipe the route into `vagus handoff offer`:
 
 ```sh
-printf '%s\n' "$route" | docker run -i --rm ghcr.io/neuroplastio/vagus \
-  handoff offer -relay https://handoff.example.com
+printf '%s\n' "$route" | vagus handoff offer -relay https://handoff.example.com
 ```
 
 Send the printed invitation URL to the other peer. On the receiving machine, pipe the invitation into `vagus handoff resolve`:
 
 ```sh
-printf '%s\n' "$invitation" | docker run -i --rm ghcr.io/neuroplastio/vagus \
-  handoff resolve -relay https://handoff.example.com
+printf '%s\n' "$invitation" | vagus handoff resolve -relay https://handoff.example.com
 ```
 
 `resolve` prints the original route to stdout. Keep both outputs private. `-relay` pins the expected HTTPS origin: `resolve` rejects invitations for any other origin before making a network request.
