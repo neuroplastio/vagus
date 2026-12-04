@@ -91,6 +91,7 @@ func (r *router) serveSession(w http.ResponseWriter, req *http.Request) {
 		target = r.endpoints[label]
 	}
 	status := 0
+	var active *atomic.Int64
 	switch {
 	case target == nil || !target.sessions:
 		status = http.StatusNotFound
@@ -104,8 +105,11 @@ func (r *router) serveSession(w http.ResponseWriter, req *http.Request) {
 		r.refused.ConnectorSessions++
 		status = http.StatusTooManyRequests
 	default:
+		active = new(atomic.Int64)
+		active.Store(time.Now().UnixNano())
 		r.sessions++
 		r.sessionsBy[source]++
+		r.activeSessions[active] = struct{}{}
 		target.carried++
 	}
 	r.mu.Unlock()
@@ -120,6 +124,7 @@ func (r *router) serveSession(w http.ResponseWriter, req *http.Request) {
 		if r.sessionsBy[source] == 0 {
 			delete(r.sessionsBy, source)
 		}
+		delete(r.activeSessions, active)
 		target.carried--
 		r.mu.Unlock()
 	}()
@@ -142,15 +147,14 @@ func (r *router) serveSession(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	ws.SetReadLimit(maxSessionMessage)
-	carry(ctx, ws, s, target.conn)
+	carry(ctx, ws, s, target.conn, active)
 }
 
-func carry(ctx context.Context, ws *websocket.Conn, s *quic.Stream, conn *quic.Conn) {
+func carry(ctx context.Context, ws *websocket.Conn, s *quic.Stream, conn *quic.Conn, active *atomic.Int64) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	stop := context.AfterFunc(conn.Context(), cancel)
 	defer stop()
-	var active atomic.Int64
 	moved := func() { active.Store(time.Now().UnixNano()) }
 	moved()
 	var idle *time.Timer

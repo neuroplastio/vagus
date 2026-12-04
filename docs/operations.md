@@ -145,6 +145,8 @@ All subcommands accept `-h` and shut down cleanly on `SIGINT` or `SIGTERM`. For 
 | `-max-connectors` | `0` *(1,024)* | Maximum concurrent connectors |
 | `-max-routes` | `0` *(1,024)* | Maximum concurrent public QUIC client routes across all connectors |
 | `-max-sessions` | `0` *(4,096)* | Maximum concurrent browser WebSocket sessions |
+| `-drain-timeout` | `1h` | Maximum time to wait for client routes and sessions to drain or go idle on `SIGINT` or `SIGTERM` (`0` exits immediately) |
+| `-drain-idle` | `10s` | Quiet period with no bytes in either direction after which open routes and sessions count as idle during a drain |
 | `-disable-per-source-limits` | `false` | Lift per-IP/per-key rate and concurrency limits while keeping relay-wide caps; for [load testing](performance.md#load-testing-a-relay-vm) only (requires `-https` or `-admission`; never use on a public relay) |
 | `-turnstile-secret-file` | *(optional)* | Path to Cloudflare Turnstile secret file |
 | `-debug` | `false` | Log debug counts: Initials dropped for missing tickets (at most every 10s), failed connector admissions, and dropped return datagrams (no client IPs) |
@@ -191,7 +193,7 @@ If a new connector proves possession of an identity key already registered on th
 
 Each relay instance needs its own domain, DNS records, and non-wildcard certificate. Do not load-balance multiple relays behind one hostname: routes, tickets, statements, and handoff invitations exist only in process memory, so splitting traffic across instances breaks them. For failover, run a second relay under a separate domain (such as `relay-b.example.com`) and attach a second connector with the same identity key. Both relays serve the same route ID and pin, and clients can fail over between domains. Relays do not mesh.
 
-Before 1.0, minor versions may change the wire protocol, so upgrade the relay and connectors together. On `SIGINT` or `SIGTERM`, both commands cancel the root context, close sockets, and close active control links with `"relay stopped"`.
+Before 1.0, minor versions may change the wire protocol, so upgrade the relay and connectors together. On the first `SIGINT` or `SIGTERM`, `vagus relay` starts a drain while continuing to admit and serve connections, then exits `0` once no client routes or browser sessions remain open, every open one has been silent in both directions for `-drain-idle` (default `10s`), or `-drain-timeout` (default `1h`) elapses. Connectors do not keep a drain open. A second `SIGINT` or `SIGTERM` exits immediately, and `vagus connect` exits immediately on the first signal. In systemd, set `KillSignal=SIGINT` and `TimeoutStopSec=65min` on the relay unit so restarts wait for the drain.
 
 ## Incident recovery
 
@@ -258,4 +260,4 @@ Because return paths are keyed by client UDP `IP:port` and initial routing reads
 
 `vagus connect` prints `admitted <route-id>` on admission and fatal errors to stderr on exit, and logs a one-time `WARN` per control link (`packet exceeds held datagram capacity`) if a packet is too large in `datagram` mode.
 
-`vagus relay` logs via `log/slog` and never logs client IP addresses. By default it emits only the periodic `relay load` line and overload transitions. `-debug` adds aggregate counts of Initials dropped for missing tickets (at most every 10s), failed connector admissions (`admission failed`), and undeliverable return datagrams (`drop return datagram`).
+`vagus relay` logs via `log/slog` and never logs client IP addresses. By default it emits periodic `relay load` lines, overload transitions, and `relay drain` lines (with counts and exit reason) at the start and end of a drain. `-debug` adds aggregate counts of Initials dropped for missing tickets (at most every 10s), failed connector admissions (`admission failed`), and undeliverable return datagrams (`drop return datagram`).

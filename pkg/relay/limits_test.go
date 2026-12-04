@@ -76,6 +76,8 @@ func TestServeRefusesBadOptions(t *testing.T) {
 	cert, _ := certificate(t, "control.test")
 	for _, o := range []relay.Options{
 		{Limits: relay.Limits{Sessions: -1}},
+		{DrainTimeout: -time.Second},
+		{DrainIdle: -time.Second},
 		{Admission: &relay.Admission{Origins: []string{"https://app.example"}}},
 		{NativeHandoff: true},
 	} {

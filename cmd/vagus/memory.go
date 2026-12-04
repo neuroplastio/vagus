@@ -99,3 +99,23 @@ func (g *memoryGuard) report(l relay.Load) {
 		"memory_limit_bytes", g.limit,
 	)
 }
+
+func (g *memoryGuard) drain(e relay.DrainEvent) {
+	slog.Info("relay drain",
+		"reason", e.Reason,
+		"elapsed", e.Elapsed.Round(time.Millisecond),
+		"connectors", e.Load.Connectors,
+		"routes", e.Load.Routes,
+		"sessions", e.Load.Sessions,
+		"refused_connectors", e.Load.Refused.Connectors,
+		"refused_routes", e.Load.Refused.Routes,
+		"refused_sessions", e.Load.Refused.Sessions,
+		"refused_tickets", e.Load.Refused.Tickets,
+		"refused_connector_sessions", e.Load.Refused.ConnectorSessions,
+		"refused_source", e.Load.Refused.Source,
+		"refused_overloaded", e.Load.Refused.Overloaded,
+		"overloaded", g.over.Load(),
+		"memory_bytes", g.used.Load(),
+		"memory_limit_bytes", g.limit,
+	)
+}

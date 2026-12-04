@@ -25,10 +25,14 @@ import (
 const (
 	defaultConnectors   = 1024
 	defaultRoutes       = 1024
+	defaultDrainTimeout = time.Hour
+	defaultDrainIdle    = 10 * time.Second
 	maxPending          = 128
 	maxPendingPerSource = 4
 	pooledPacketCap     = 1600
 )
+
+var errDrained = errors.New("relay drained")
 
 var packetBufPool = sync.Pool{
 	New: func() any {
@@ -103,6 +107,7 @@ type router struct {
 	sessionRate      limiter
 	sessions         int
 	sessionsBy       map[netip.Prefix]int
+	activeSessions   map[*atomic.Int64]struct{}
 	unlimitedSources bool
 	mu               sync.RWMutex
 	endpoints        map[string]*connector
@@ -171,9 +176,14 @@ func Serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketCon
 	if limits.Connectors < 0 || limits.Routes < 0 || limits.Sessions < 0 {
 		return errors.New("negative relay limit")
 	}
+	if options.DrainTimeout < 0 || options.DrainIdle < 0 {
+		return errors.New("negative drain duration")
+	}
 	limits.Connectors = cmp.Or(limits.Connectors, defaultConnectors)
 	limits.Routes = cmp.Or(limits.Routes, defaultRoutes)
 	limits.Sessions = cmp.Or(limits.Sessions, defaultSessions)
+	drainTimeout := cmp.Or(options.DrainTimeout, defaultDrainTimeout)
+	drainIdle := cmp.Or(options.DrainIdle, defaultDrainIdle)
 	var admission *issuer
 	if options.Admission != nil {
 		var err error
@@ -189,7 +199,7 @@ func Serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketCon
 	if err != nil {
 		return err
 	}
-	r := &router{limits: limits, overloaded: options.Overloaded, issuer: admission, endpoints: make(map[string]*connector), byPeer: make(map[netip.AddrPort]*route), byID: make(map[uint32]*route), pending: make(map[netip.AddrPort]*opening), pendingBySource: make(map[netip.Prefix]int), udp: public, suffix: "." + suffix, statementRate: newLimiter(statementsPerMinute), sessionRate: newLimiter(sessionsPerMinute), sessionsBy: map[netip.Prefix]int{}}
+	r := &router{limits: limits, overloaded: options.Overloaded, issuer: admission, endpoints: make(map[string]*connector), byPeer: make(map[netip.AddrPort]*route), byID: make(map[uint32]*route), pending: make(map[netip.AddrPort]*opening), pendingBySource: make(map[netip.Prefix]int), udp: public, suffix: "." + suffix, statementRate: newLimiter(statementsPerMinute), sessionRate: newLimiter(sessionsPerMinute), sessionsBy: map[netip.Prefix]int{}, activeSessions: map[*atomic.Int64]struct{}{}}
 	if options.DisablePerSourceLimits {
 		r.unlimitedSources = true
 		r.statementRate.unlimited = true
@@ -224,7 +234,7 @@ func Serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketCon
 		}
 	}()
 	wg.Go(func() {
-		r.expireRoutes(ctx, options.Report)
+		r.expireRoutes(ctx, cancel, options.Drain, drainTimeout, drainIdle, options.Report, options.DrainReport)
 	})
 	wg.Go(func() {
 		for {
@@ -243,6 +253,9 @@ func Serve(ctx context.Context, public *net.UDPConn, controlSocket net.PacketCon
 		n, addr, err := public.ReadFromUDPAddrPort(b[:])
 		if err != nil {
 			if cause := context.Cause(ctx); cause != nil {
+				if errors.Is(cause, errDrained) {
+					return nil
+				}
 				return cause
 			}
 			return err
@@ -579,16 +592,63 @@ func enqueue(peer *route, data []byte) {
 	}
 }
 
-func (r *router) expireRoutes(ctx context.Context, report func(Load)) {
-	ticker := time.NewTicker(250 * time.Millisecond)
+func (r *router) expireRoutes(ctx context.Context, cancel context.CancelCauseFunc, drain <-chan struct{}, drainTimeout, drainIdle time.Duration, report func(Load), drainReport func(DrainEvent)) {
+	tick := 250 * time.Millisecond
+	if drain != nil && drainIdle/4 < tick {
+		tick = max(10*time.Millisecond, drainIdle/4)
+	}
+	ticker := time.NewTicker(tick)
 	defer ticker.Stop()
 	every := time.Duration(reportEvery.Load())
 	nextReport := time.Now().Add(every)
+	var (
+		draining   bool
+		drainStart time.Time
+		deadline   *time.Timer
+		deadlineCh <-chan time.Time
+	)
+	defer func() {
+		if deadline != nil {
+			deadline.Stop()
+		}
+	}()
+	finishDrain := func(reason string, now time.Time) {
+		if drainReport != nil {
+			drainReport(DrainEvent{Reason: reason, Elapsed: now.Sub(drainStart), Load: r.load()})
+		}
+		cancel(errDrained)
+	}
 	for {
 		select {
 		case <-ctx.Done():
-			if report != nil {
+			if draining {
+				if drainReport != nil {
+					drainReport(DrainEvent{Reason: "canceled", Elapsed: time.Since(drainStart), Load: r.load()})
+				}
+			} else if report != nil {
 				report(r.load())
+			}
+			return
+		case <-drain:
+			drain = nil
+			draining = true
+			drainStart = time.Now()
+			r.expire(drainStart)
+			if drainReport != nil {
+				drainReport(DrainEvent{Reason: "started", Load: r.load()})
+			}
+			if reason := r.drainReady(drainStart, drainIdle); reason != "" {
+				finishDrain(reason, drainStart)
+				return
+			}
+			deadline = time.NewTimer(drainTimeout)
+			deadlineCh = deadline.C
+		case now := <-deadlineCh:
+			r.expire(now)
+			if reason := r.drainReady(now, drainIdle); reason != "" {
+				finishDrain(reason, now)
+			} else {
+				finishDrain("timeout", now)
 			}
 			return
 		case now := <-ticker.C:
@@ -596,30 +656,65 @@ func (r *router) expireRoutes(ctx context.Context, report func(Load)) {
 				nextReport = now.Add(every)
 				report(r.load())
 			}
-			r.mu.Lock()
-			r.statementRate.expire(now)
-			r.sessionRate.expire(now)
-			if r.issuer != nil {
-				r.issuer.expire(now)
-			}
-			for addr, p := range r.pending {
-				if now.Sub(p.since) > 3*time.Second {
-					r.deletePending(addr)
+			r.expire(now)
+			if draining {
+				if reason := r.drainReady(now, drainIdle); reason != "" {
+					finishDrain(reason, now)
+					return
 				}
 			}
-			nowNano := now.UnixNano()
-			for id, p := range r.byID {
-				last := p.seen.Load()
-				if last == 0 {
-					p.seen.Store(nowNano)
-				} else if nowNano-last > int64(protocol.RouteLifetime) {
-					delete(r.byID, id)
-					delete(r.byPeer, p.addr)
-				}
-			}
-			r.mu.Unlock()
 		}
 	}
+}
+
+func (r *router) expire(now time.Time) {
+	r.mu.Lock()
+	r.statementRate.expire(now)
+	r.sessionRate.expire(now)
+	if r.issuer != nil {
+		r.issuer.expire(now)
+	}
+	for addr, p := range r.pending {
+		if now.Sub(p.since) > 3*time.Second {
+			r.deletePending(addr)
+		}
+	}
+	nowNano := now.UnixNano()
+	for id, p := range r.byID {
+		last := p.seen.Load()
+		if last == 0 {
+			p.seen.Store(nowNano)
+		} else if nowNano-last > int64(protocol.RouteLifetime) {
+			delete(r.byID, id)
+			delete(r.byPeer, p.addr)
+		}
+	}
+	r.mu.Unlock()
+}
+
+func (r *router) drainReady(now time.Time, idle time.Duration) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if len(r.byID) == 0 && len(r.pending) == 0 && r.sessions == 0 {
+		return "empty"
+	}
+	if len(r.pending) > 0 {
+		return ""
+	}
+	nowNano := now.UnixNano()
+	idleNano := int64(idle)
+	for _, p := range r.byID {
+		last := p.seen.Load()
+		if last == 0 || nowNano-last < idleNano {
+			return ""
+		}
+	}
+	for active := range r.activeSessions {
+		if nowNano-active.Load() < idleNano {
+			return ""
+		}
+	}
+	return "idle"
 }
 
 var reportEvery atomic.Int64

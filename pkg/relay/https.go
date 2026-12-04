@@ -4,6 +4,7 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"time"
 
 	"neuroplast.io/vagus/pkg/handoff"
 )
@@ -16,6 +17,22 @@ type Options struct {
 	Limits                 Limits
 	Overloaded             func() bool
 	Report                 func(Load)
+	// Drain, when closed, asks Serve to exit once no client routes or browser
+	// sessions are open, every open one has been idle for DrainIdle, or
+	// DrainTimeout elapses. Canceling ctx still exits immediately.
+	Drain        <-chan struct{}
+	DrainTimeout time.Duration
+	DrainIdle    time.Duration
+	DrainReport  func(DrainEvent)
+}
+
+// DrainEvent reports the start or completion of a relay drain.
+type DrainEvent struct {
+	// Reason is "started" when draining begins, and otherwise why it ended:
+	// "empty", "idle", "timeout", or "canceled".
+	Reason  string
+	Elapsed time.Duration
+	Load    Load
 }
 
 type Limits struct {

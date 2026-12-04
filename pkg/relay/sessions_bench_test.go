@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -114,7 +115,7 @@ func BenchmarkSessionCarry(b *testing.B) {
 		}
 		ws.SetReadLimit(maxSessionMessage)
 		defer close(carryDone)
-		carry(req.Context(), ws, qstream, link)
+		carry(req.Context(), ws, qstream, link, new(atomic.Int64))
 	}))
 	defer srv.Close()
 

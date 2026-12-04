@@ -28,9 +28,37 @@ func main() {
 }
 
 func runMain() int {
+	args := os.Args[1:]
+	if len(args) > 0 && args[0] == "relay" {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		drain := make(chan struct{})
+		sig := make(chan os.Signal, 2)
+		signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+		defer signal.Stop(sig)
+		go func() {
+			select {
+			case <-sig:
+				close(drain)
+			case <-ctx.Done():
+				return
+			}
+			select {
+			case <-sig:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+		err := runRelay(ctx, drain, args[1:])
+		if err == nil || ctx.Err() != nil || errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	err := run(ctx, os.Args[1:])
+	err := run(ctx, args)
 	if err == nil || ctx.Err() != nil || errors.Is(err, flag.ErrHelp) {
 		return 0
 	}
@@ -53,7 +81,7 @@ func run(ctx context.Context, args []string) error {
 	case "keygen":
 		return keygen(args[1:])
 	case "relay":
-		return runRelay(ctx, args[1:])
+		return runRelay(ctx, nil, args[1:])
 	case "connect":
 		return connect(ctx, args[1:])
 	default:
@@ -78,7 +106,7 @@ func keygen(args []string) error {
 	return nil
 }
 
-func runRelay(ctx context.Context, args []string) error {
+func runRelay(ctx context.Context, drain <-chan struct{}, args []string) error {
 	f := flag.NewFlagSet("relay", flag.ContinueOnError)
 	public := f.String("public", "127.0.0.1:19452", "client UDP listen address")
 	control := f.String("control", "127.0.0.1:19451", "connector control UDP listen address")
@@ -95,6 +123,8 @@ func runRelay(ctx context.Context, args []string) error {
 	maxConnectors := f.Int("max-connectors", 0, "connectors attached at once (default 1024)")
 	maxRoutes := f.Int("max-routes", 0, "public QUIC clients' routes at once, across connectors (default 1024)")
 	maxSessions := f.Int("max-sessions", 0, "browser sessions at once (default 4096)")
+	drainTimeout := f.Duration("drain-timeout", time.Hour, "maximum time to wait for client routes and sessions to drain or go idle on SIGINT/SIGTERM (0 exits immediately)")
+	drainIdle := f.Duration("drain-idle", 10*time.Second, "quiet period with no bytes in either direction after which open routes and sessions count as idle during a drain")
 	debug := f.Bool("debug", false, "log at debug level: Initials dropped for want of an admission ticket, failed connector admissions, dropped return datagrams")
 	if err := f.Parse(args); err != nil {
 		return err
@@ -104,6 +134,12 @@ func runRelay(ctx context.Context, args []string) error {
 	}
 	if *domain == "" || *certFile == "" || *keyFile == "" {
 		return errors.New("-domain, -cert and -key required")
+	}
+	if *drainTimeout < 0 {
+		return errors.New("-drain-timeout must not be negative")
+	}
+	if *drainIdle <= 0 {
+		return errors.New("-drain-idle must be positive")
 	}
 	cert, err := tls.LoadX509KeyPair(*certFile, *keyFile)
 	if err != nil {
@@ -145,6 +181,25 @@ func runRelay(ctx context.Context, args []string) error {
 		Limits:                 relay.Limits{Connectors: *maxConnectors, Routes: *maxRoutes, Sessions: *maxSessions},
 		Overloaded:             guard.overloaded,
 		Report:                 guard.report,
+	}
+	if drain != nil {
+		if *drainTimeout == 0 {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			go func() {
+				select {
+				case <-drain:
+					cancel()
+				case <-ctx.Done():
+				}
+			}()
+		} else {
+			options.Drain = drain
+			options.DrainTimeout = *drainTimeout
+			options.DrainIdle = *drainIdle
+			options.DrainReport = guard.drain
+		}
 	}
 	if *unlimited {
 		if *https == "" {
