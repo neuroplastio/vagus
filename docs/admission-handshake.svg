@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 680 416" width="680" height="416" role="img" aria-labelledby="vagus-adm-title">
+<title id="vagus-adm-title">Admission handshake between vagus connect and vagus relay: QUIC and TLS 1.3 handshake with ALPN vagus/1 and SecP384r1MLKEM1024, connector verifies relay cert, sends hello with mode, key, and sessions, relay generates a 32-byte nonce and sends challenge, both derive a 32-byte TLS exporter transcript bound to nonce and mode, connector sends Ed25519 proof signature, relay verifies and registers the route, replies admitted, and packet forwarding begins.</title>
+<style>
+svg { font-family: system-ui, -apple-system, 'Segoe UI', sans-serif; }
+.fg { fill: #16161d; }
+.muted { fill: #525666; }
+.accent { fill: #5b4bd6; }
+.box { fill: #16161d; fill-opacity: .03; stroke: #16161d; stroke-opacity: .42; }
+.note-box { fill: #f6f7f9; stroke: #16161d; stroke-opacity: .24; }
+.lifeline { fill: none; stroke: #16161d; stroke-opacity: .28; }
+.arrow { fill: none; stroke: #16161d; stroke-opacity: .72; }
+.arrow-head { fill: #16161d; fill-opacity: .78; }
+.accent-arrow { fill: none; stroke: #5b4bd6; }
+.accent-head { fill: #5b4bd6; }
+@media (prefers-color-scheme: dark) {
+  .fg { fill: #d7d7e0; }
+  .muted { fill: #8b90a0; }
+  .accent { fill: #9d90ff; }
+  .box { fill: #d7d7e0; fill-opacity: .04; stroke: #d7d7e0; stroke-opacity: .45; }
+  .note-box { fill: #171720; stroke: #d7d7e0; stroke-opacity: .26; }
+  .lifeline { stroke: #d7d7e0; stroke-opacity: .28; }
+  .arrow { stroke: #d7d7e0; stroke-opacity: .75; }
+  .arrow-head { fill: #d7d7e0; fill-opacity: .8; }
+  .accent-arrow { stroke: #9d90ff; }
+  .accent-head { fill: #9d90ff; }
+}
+</style>
+<defs>
+<marker id="ah-head" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" class="arrow-head"/></marker>
+<marker id="ah-acc" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto"><path d="M0 0L10 5L0 10z" class="accent-head"/></marker>
+</defs>
+<!-- Lifelines -->
+<line x1="145" y1="50" x2="145" y2="404" class="lifeline" stroke-width="1.25" stroke-dasharray="4 4"/>
+<line x1="535" y1="50" x2="535" y2="404" class="lifeline" stroke-width="1.25" stroke-dasharray="4 4"/>
+<!-- Participants -->
+<rect x="65" y="12" width="160" height="38" rx="7" class="box" stroke-width="1.5"/>
+<rect x="455" y="12" width="160" height="38" rx="7" class="box" stroke-width="1.5"/>
+<g text-anchor="middle" font-size="14" font-weight="600" class="fg">
+<text x="145" y="36">vagus connect</text>
+<text x="535" y="36">vagus relay</text>
+</g>
+<!-- 1. QUIC + TLS 1.3 handshake -->
+<line x1="145" y1="80" x2="531" y2="80" class="arrow" stroke-width="1.6" marker-end="url(#ah-head)"/>
+<text x="340" y="72" text-anchor="middle" font-size="12" class="fg">QUIC + TLS 1.3 handshake (ALPN vagus/1, SecP384r1MLKEM1024)</text>
+<!-- 2. Note over connect -->
+<rect x="16" y="94" width="258" height="26" rx="5" class="note-box" stroke-width="1"/>
+<text x="145" y="111" text-anchor="middle" font-size="11.5" class="muted">Verifies relay cert (system roots or -ca)</text>
+<!-- 3. hello -->
+<line x1="145" y1="150" x2="531" y2="150" class="arrow" stroke-width="1.6" marker-end="url(#ah-head)"/>
+<text x="340" y="142" text-anchor="middle" font-size="12" class="fg">hello {mode, key, sessions}</text>
+<!-- 4. Note over relay -->
+<rect x="421" y="164" width="228" height="26" rx="5" class="note-box" stroke-width="1"/>
+<text x="535" y="181" text-anchor="middle" font-size="11.5" class="muted">Generates 32-byte random nonce</text>
+<!-- 5. challenge -->
+<line x1="535" y1="220" x2="149" y2="220" class="arrow" stroke-width="1.6" marker-end="url(#ah-head)"/>
+<text x="340" y="212" text-anchor="middle" font-size="12" class="fg">challenge {nonce}</text>
+<!-- 6. Span note -->
+<rect x="112" y="234" width="456" height="26" rx="5" class="note-box" stroke-width="1"/>
+<text x="340" y="251" text-anchor="middle" font-size="11.5" class="muted">Both derive 32-byte TLS exporter transcript bound to nonce and mode</text>
+<!-- 7. proof (accent) -->
+<line x1="145" y1="290" x2="531" y2="290" class="accent-arrow" stroke-width="2" marker-end="url(#ah-acc)"/>
+<text x="340" y="282" text-anchor="middle" font-size="12" font-weight="600" class="accent">proof {signature}</text>
+<!-- 8. Note over relay -->
+<rect x="392" y="304" width="286" height="26" rx="5" class="note-box" stroke-width="1"/>
+<text x="535" y="321" text-anchor="middle" font-size="11.5" class="muted">Verifies signature, registers route (newest wins)</text>
+<!-- 9. admitted (accent) -->
+<line x1="535" y1="360" x2="149" y2="360" class="accent-arrow" stroke-width="2" marker-end="url(#ah-acc)"/>
+<text x="340" y="352" text-anchor="middle" font-size="12" font-weight="600" class="accent">admitted {}</text>
+<!-- 10. Span note -->
+<rect x="150" y="374" width="380" height="26" rx="5" class="note-box" stroke-width="1"/>
+<text x="340" y="391" text-anchor="middle" font-size="11.5" class="muted">Stream deadline cleared and packet forwarding begins</text>
+</svg>

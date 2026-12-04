@@ -50,22 +50,8 @@ Admission runs on the first bidirectional stream opened by the connector under a
 
 ### Admission handshake
 
-```mermaid
-sequenceDiagram
-    participant E as vagus connect
-    participant R as vagus relay
-
-    E->>R: QUIC and TLS 1.3 handshake (ALPN vagus/1, SecP384r1MLKEM1024)
-    Note over E: Verifies relay cert (system roots or -ca)
-    E->>R: hello {mode, key, sessions}
-    Note over R: Generates 32-byte random nonce
-    R->>E: challenge {nonce}
-    Note over E,R: Both derive 32-byte TLS exporter transcript bound to nonce and mode
-    E->>R: proof {signature}
-    Note over R: Verifies signature, registers route (newest link wins)
-    R->>E: admitted {}
-    Note over E,R: Stream deadline cleared and packet forwarding begins
-```
+<!-- docs:figure text=admission-handshake.ans text-narrow=admission-handshake-tall.ans svg-narrow=admission-handshake-tall.svg -->
+![Admission handshake between vagus connect and vagus relay: QUIC and TLS 1.3 handshake with ALPN vagus/1 and SecP384r1MLKEM1024, connector verifies relay cert, sends hello with mode, key, and sessions, relay generates a 32-byte nonce and sends challenge, both derive a 32-byte TLS exporter transcript bound to nonce and mode, connector sends Ed25519 proof signature, relay verifies and registers the route, replies admitted, and packet forwarding begins.](admission-handshake.svg)
 
 Wire specifics:
 
@@ -109,25 +95,8 @@ The client submits a clearance in the same `pass` field of a ticket request. Onl
 
 ## Client SNI routing and data flow
 
-```mermaid
-sequenceDiagram
-    participant C as QUIC v1 or v2 client
-    participant R as vagus relay
-    participant E as vagus connect
-    participant B as QUIC service
-
-    C->>R: QUIC Initial UDP datagrams (at least 1200 B)
-    Note over R: Decrypts Initial with version-specific salt and DCID
-    Note over R: Reassembles CRYPTO frames (up to 8 pkts, 16 KiB) and reads SNI
-    Note over R: Allocates 32-bit return-route ID and maps client IP:port
-    R->>E: Forward buffered original Initial datagrams tagged with return-route ID
-    Note over E: Opens dedicated connected UDP socket for return-route ID
-    E->>B: Write untouched client Initial datagrams
-    B->>E: Service QUIC ServerHello and Handshake UDP datagrams
-    E->>R: Forward datagrams tagged with return-route ID
-    R->>C: Write UDP datagrams to client IP:port
-    Note over C,B: Subsequent packets bypass Initial inspection via client address map
-```
+<!-- docs:figure text=sni-routing.ans text-narrow=sni-routing-tall.ans svg-narrow=sni-routing-tall.svg -->
+![Client SNI routing and data flow across QUIC v1 or v2 client, vagus relay, vagus connect, and QUIC service: client sends Initial UDP datagrams of at least 1200 bytes, relay decrypts Initial with version salt and DCID, reassembles CRYPTO frames up to 8 packets and 16 KiB to read SNI, allocates a 32-bit return-route ID and maps client IP:port, forwards buffered original Initials tagged with the return-route ID to vagus connect, which opens a connected UDP socket and writes untouched Initials to the QUIC service; return datagrams follow the reverse path using the return-route ID, and subsequent packets bypass Initial inspection via the client address map.](sni-routing.svg)
 
 ### QUIC Initial inspection
 

@@ -61,29 +61,8 @@ Setting `trustRelayOperator: true` in the browser client (or relying on standard
 
 Application TLS (or Noise NKhfs over WebSocket fallback) runs unbroken between client and service, riding inside the connector's outbound `vagus/1` control tunnel across NAT. The two TLS connections share no keys:
 
-```mermaid
-flowchart LR
-    client["Client<br/>pins leaf"]
-
-    subgraph Relay["Untrusted relay"]
-        relay["vagus relay<br/>SNI only"]
-    end
-
-    subgraph Control["Control TLS 1.3 (vagus/1, ML-KEM-1024)"]
-        tunnel["Unread<br/>packets"]
-    end
-
-    subgraph Private["Private host (NAT)"]
-        conn["vagus connect<br/>fixed -backend"]
-        svc["Service<br/>ends TLS"]
-    end
-
-    client -- "UDP" --> relay
-    relay --- tunnel
-    tunnel --- conn
-    conn -- "local UDP" --> svc
-    client <== "End-to-end Application TLS 1.3 / Noise NKhfs (PQ)" ==> svc
-```
+<!-- docs:figure text=trust-boundaries.ans text-narrow=trust-boundaries-tall.ans svg-narrow=trust-boundaries-tall.svg -->
+![Trust boundaries and TLS separation: Client (pins leaf) connects through Untrusted relay (vagus relay, SNI only) and inside Control TLS 1.3 (vagus/1, ML-KEM-1024) into Private host (NAT) running vagus connect (fixed -backend) and Service (ends TLS). End-to-end Application TLS 1.3 or Noise NKhfs (PQ) runs unbroken between Client and Service and shares no keys with Control TLS.](trust-boundaries.svg)
 
 | Property | Application TLS (client ↔ service) | Control TLS (connector ↔ relay) |
 | --- | --- | --- |
