@@ -171,7 +171,7 @@ Dials the relay control port (15-second timeout), completes Ed25519 admission, p
 
 ### `vagus version`
 
-Prints the build's version and commit, then the Go version and `os/arch`; `-version` and `--version` do the same. Release builds print their tag (`vagus v0.1.0 (commit 0123456789ab)`); other builds print the module version Go recorded, or `(devel)`, and the commit when Go recorded one.
+Prints the build's name and commit, then the Go version and `os/arch`; `-version` and `--version` do the same. Builds are named by date: a stable release prints `vagus 26.12.04 (<commit>)`, a development build `vagus 26.12.04-dev.0123456 (<commit>)`, and a build from source its short commit and `(local build)`.
 
 ## Framing modes
 

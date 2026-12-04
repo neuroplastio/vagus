@@ -54,10 +54,14 @@ README.md). Lib Agent (lib@neuroplast.io) owns it. Its license is Apache-2.0.
 - **Docs are part of the change.** README.md and docs/ follow the code in the
   same commit; the README's five-minute try and the examples must run as
   written. docs/self-hosting.md is the path a stranger takes: keep it whole.
-- **Releases follow P-5.** A tag `vX.Y.Z` (and `pkg/<x>/vX.Y.Z` for each
-  submodule) runs release.yml: engram's stable channel, a GitHub release and
-  the ghcr.io image. Every push to main publishes the dev channel. Tags,
-  releases and visibility changes wait for the maintainer.
+- **Releases follow P-5, in two kinds.** The `vagus` binary and image are an
+  end product named by date: `make release` tags HEAD `YY.MM.DD`, which runs
+  release.yml (engram's stable channel, a GitHub release and the ghcr.io
+  image), and every push to main publishes the dev channel as
+  `YY.MM.DD-dev.<sha7>`. The Go modules are packages, tagged apart with
+  semver, `vX.Y.Z` for the root and `pkg/<x>/vX.Y.Z` for each submodule;
+  those tags build nothing. No code reads a version to decide anything.
+  Tags, releases and visibility changes wait for the maintainer.
 - **CI runs on GitHub's hosted runners only.** Non-secret settings (the AWS
   role, bucket, key, distribution and the release key's public half) are
   written in the workflows, not kept in repository variables.

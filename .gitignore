@@ -4,3 +4,6 @@
 *.key
 /build/browser/
 *.test
+/dist/
+/build/linux/
+/build/darwin/

@@ -1,18 +1,21 @@
-# Release: on a version tag (vX.Y.Z), the CLI's binaries to engram's stable
-# channel on pkg.neuroplast.io, a GitHub release with the same files, and the
-# container image to ghcr.io/neuroplastio/vagus with build provenance.
+# Release: on a tag named for its day, YY.MM.DD, on a commit of main, the
+# CLI's binaries to engram's stable channel on pkg.neuroplast.io, a GitHub
+# release with the same files, and the container image to
+# ghcr.io/neuroplastio/vagus with build provenance. `make release` pushes the
+# tag. The binary is an end product named by date (gov P-5); the Go modules'
+# own tags, vX.Y.Z and pkg/<x>/vX.Y.Z, run nothing.
 #
 # Every push to main publishes the dev channel (publish.yml). Nothing here
 # creates a tag.
 #
 # Jobs run on GitHub's hosted runners. The AWS role, bucket, signing key and
 # distribution are not secret, so they are written here; the role trusts
-# main and version tags.
+# main and YY.MM.DD tags (neuroplastio/infra, release_tags).
 name: Release
 
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['[0-9][0-9].[0-9][0-9].[0-9][0-9]']
 
 permissions:
   contents: read
@@ -47,22 +50,35 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          # All of main, to tell whether the tag's commit is on it.
+          fetch-depth: 0
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - name: Build
+      # A release is a day (26.02.30 matches the trigger and is not one), cut
+      # from main, from a commit no other release is.
+      - name: Check the tag
         run: |
-          mkdir -p dist
-          mtime="@$(git show -s --format=%ct HEAD)"
-          for platform in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
-            os=${platform%/*} arch=${platform#*/}
-            mkdir -p "build/$os/$arch"
-            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
-              -ldflags="-s -w -X main.version=$GITHUB_REF_NAME -X main.commit=$GITHUB_SHA" \
-              -o "build/$os/$arch/vagus" ./cmd/vagus
-            tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="$mtime" \
-              -C "build/$os/$arch" -czf "dist/vagus_${os}_${arch}.tar.gz" vagus
-          done
+          tag="$GITHUB_REF_NAME"
+          if [ "$(date -u -d "20${tag//./-}" +%y.%m.%d 2>/dev/null)" != "$tag" ]; then
+            echo "::error::$tag is not a day: a release is named YY.MM.DD"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$tag is on $(git rev-parse --short=7 HEAD), which is not on main"
+            exit 1
+          fi
+          other="$(git tag --points-at HEAD --list '[0-9][0-9].[0-9][0-9].[0-9][0-9]' | grep -vx "$tag" || true)"
+          if [ -n "$other" ]; then
+            echo "::error::$(git rev-parse --short=7 HEAD) is already released as $other"
+            exit 1
+          fi
+      - run: make dist RELEASE="$GITHUB_REF_NAME"
+      - name: Check the stamp
+        run: |
+          build/linux/amd64/vagus version
+          test "$(build/linux/amd64/vagus version | head -n 1)" = "vagus $GITHUB_REF_NAME ($GITHUB_SHA)"
       - name: Install engram
         run: |
           curl -fsS "$PKG_URL/engram/install.sh" -o "$RUNNER_TEMP/engram-install.sh"
@@ -80,7 +96,7 @@ jobs:
           done
           "$RUNNER_TEMP/bin/engram" publish --bucket "$BUCKET" --kms "$KMS_KEY" \
             --cloudfront "$DISTRIBUTION_ID" --project vagus --channel stable \
-            --commit "$GITHUB_SHA" --version "${GITHUB_REF_NAME#v}" \
+            --commit "$GITHUB_SHA" --version "$GITHUB_REF_NAME" \
             --time "$(git show -s --format=%cI HEAD)" "${artifacts[@]}"
       # Install it the way a reader of the docs will, and compare.
       - name: Verify what was published
@@ -100,7 +116,8 @@ jobs:
         run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --generate-notes dist/vagus_*.tar.gz
 
   image:
-    needs: check
+    # After binaries, so a tag that is not a release publishes no image.
+    needs: binaries
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -121,8 +138,7 @@ jobs:
       - name: Tags
         id: tags
         run: |
-          v=${GITHUB_REF_NAME#v}
-          echo "list=$IMAGE:$v,$IMAGE:${v%.*},$IMAGE:latest" >> "$GITHUB_OUTPUT"
+          echo "list=$IMAGE:$GITHUB_REF_NAME,$IMAGE:latest" >> "$GITHUB_OUTPUT"
       - id: build
         uses: docker/build-push-action@v6
         with:
@@ -140,6 +156,7 @@ jobs:
           build-args: |
             VERSION=${{ github.ref_name }}
             COMMIT=${{ github.sha }}
+            CHANNEL=stable
       # A GitHub attestation as well, so `gh attestation verify` checks the
       # image against this repository and workflow.
       - uses: actions/attest-build-provenance@v3

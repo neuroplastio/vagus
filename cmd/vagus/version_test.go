@@ -9,36 +9,45 @@ import (
 
 func TestVersionText(t *testing.T) {
 	const sha = "0123456789abcdef0123456789abcdef01234567"
-	vcs := func(version string, modified bool) *debug.BuildInfo {
+	vcs := func(modified bool) *debug.BuildInfo {
 		m := "false"
 		if modified {
 			m = "true"
 		}
 		return &debug.BuildInfo{
 			GoVersion: "go1.27.4",
-			Main:      debug.Module{Path: "neuroplast.io/vagus", Version: version},
+			Main:      debug.Module{Path: "neuroplast.io/vagus", Version: "(devel)"},
 			Settings: []debug.BuildSetting{
 				{Key: "vcs.revision", Value: sha},
 				{Key: "vcs.modified", Value: m},
 			},
 		}
 	}
+	bare := &debug.BuildInfo{GoVersion: "go1.27.4", Main: debug.Module{Version: "(devel)"}}
 	tests := []struct {
-		name     string
-		ver, rev string
-		bi       *debug.BuildInfo
-		want     string
+		name  string
+		stamp buildStamp
+		bi    *debug.BuildInfo
+		want  string
 	}{
-		{"stamped release", "v0.1.0", sha, vcs("(devel)", false), "vagus v0.1.0 (commit 0123456789ab)\ngo1.27.4 linux/amd64\n"},
-		{"stamped commit only", "", sha, vcs("v0.0.0-20261204120000-fedcba987654", false), "vagus v0.0.0-20261204120000-fedcba987654 (commit 0123456789ab)\ngo1.27.4 linux/amd64\n"},
-		{"module version", "", "", vcs("v0.1.0", false), "vagus v0.1.0 (commit 0123456789ab)\ngo1.27.4 linux/amd64\n"},
-		{"devel checkout", "", "", vcs("(devel)", true), "vagus (devel) (commit 0123456789ab-dirty)\ngo1.27.4 linux/amd64\n"},
-		{"go run", "", "", &debug.BuildInfo{GoVersion: "go1.27.4", Main: debug.Module{Version: "(devel)"}}, "vagus (devel)\ngo1.27.4 linux/amd64\n"},
+		{"stable", buildStamp{version: "26.12.04", commit: sha, channel: "stable"}, vcs(false), "vagus 26.12.04 (" + sha + ")"},
+		{"dev", buildStamp{version: "26.12.04-dev.0123456", commit: sha, channel: "dev"}, bare, "vagus 26.12.04-dev.0123456 (" + sha + ")"},
+		{"make build", buildStamp{commit: sha}, bare, "vagus 0123456 (local build)"},
+		{"make build, modified", buildStamp{commit: sha, modified: true}, bare, "vagus 0123456+dirty (local build)"},
+		{"go build", buildStamp{}, vcs(false), "vagus 0123456 (local build)"},
+		{"go build, modified", buildStamp{}, vcs(true), "vagus 0123456+dirty (local build)"},
+		{"go run", buildStamp{}, bare, "vagus dev (local build)"},
+		{"no build info", buildStamp{}, nil, "vagus dev (local build)"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := versionText(tt.ver, tt.rev, tt.bi, "linux", "amd64"); got != tt.want {
-				t.Errorf("got %q, want %q", got, tt.want)
+			got := versionText(tt.stamp, tt.bi, "linux", "amd64")
+			first, second, _ := strings.Cut(got, "\n")
+			if first != tt.want {
+				t.Errorf("got %q, want %q", first, tt.want)
+			}
+			if tt.bi != nil && second != "go1.27.4 linux/amd64\n" {
+				t.Errorf("second line %q", second)
 			}
 		})
 	}

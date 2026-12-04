@@ -37,11 +37,12 @@ jobs:
           go -C pkg/connector test -race ./...
           go -C pkg/handoff test -race ./...
           node --test pkg/browser/web/client.test.mjs
+      # Named YY.MM.DD-dev.<sha7>, the commit's date in UTC (gov P-5).
       - name: Package Linux relay
         run: |
-          mkdir -p dist
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w -X main.commit=$GITHUB_SHA" -o dist/vagus ./cmd/vagus
-          tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git show -s --format=%ct HEAD)" -C dist -czf vagus_linux_amd64.tar.gz vagus
+          make dist DIST_PLATFORMS=linux/amd64
+          echo "VAGUS_VERSION=$(build/linux/amd64/vagus version | head -n 1 | cut -d' ' -f2)" >> "$GITHUB_ENV"
+          build/linux/amd64/vagus version | head -n 1 | grep -qx "vagus [0-9][0-9]\.[0-9][0-9]\.[0-9][0-9]-dev\.${GITHUB_SHA:0:7} ($GITHUB_SHA)"
       - name: Install release publisher
         run: |
           curl -fsS https://pkg.neuroplast.io/engram/install.sh -o "$RUNNER_TEMP/engram-install.sh"
@@ -54,10 +55,10 @@ jobs:
         run: |
           "$RUNNER_TEMP/bin/engram" publish --bucket "$BUCKET" --kms "$KMS_KEY" \
             --cloudfront "$DISTRIBUTION_ID" --project vagus --channel dev --retention 720h \
-            --commit "$GITHUB_SHA" --version "${GITHUB_SHA:0:12}" --time "$(git show -s --format=%cI HEAD)" \
-            vagus/linux/amd64=vagus_linux_amd64.tar.gz
+            --commit "$GITHUB_SHA" --version "$VAGUS_VERSION" --time "$(git show -s --format=%cI HEAD)" \
+            vagus/linux/amd64=dist/vagus_linux_amd64.tar.gz
       - name: Verify published binary
         run: |
           export ENGRAM_PROJECT=vagus ENGRAM_CHANNEL=dev ENGRAM_COMMIT="$GITHUB_SHA"
           sh "$RUNNER_TEMP/engram-install.sh" vagus "$RUNNER_TEMP/download"
-          cmp dist/vagus "$RUNNER_TEMP/download/vagus"
+          cmp build/linux/amd64/vagus "$RUNNER_TEMP/download/vagus"
