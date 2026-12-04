@@ -20,7 +20,11 @@ import (
 
 const leafContext = "vagus leaf v1\x00"
 
-var ExtensionOID = asn1.ObjectIdentifier{2, 25, 1466905015}
+// ExtensionOID is the leaf extension's OID, 1.3.6.1.4.1.67949.1.1, under
+// neuroplastio's IANA Private Enterprise Number (67949) and vagus's arc (.1).
+var ExtensionOID = asn1.ObjectIdentifier{1, 3, 6, 1, 4, 1, 67949, 1, 1}
+
+var errNoExtension = errors.New("pin: leaf has no route extension")
 
 func LeafOf(cert *x509.Certificate) pin.Leaf {
 	return pin.Leaf{SHA256: sha256.Sum256(cert.Raw), NotBefore: cert.NotBefore, NotAfter: cert.NotAfter}
@@ -65,7 +69,7 @@ func verifySignature(cert *x509.Certificate, routeID string) error {
 		}
 		return nil
 	}
-	return errors.New("pin: leaf has no route extension")
+	return errNoExtension
 }
 
 // ClientConfig returns a TLS 1.3 client config pinned to routeID that

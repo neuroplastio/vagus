@@ -8,6 +8,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"encoding/asn1"
 	"errors"
 	"math/big"
 	"net"
@@ -230,5 +231,40 @@ func TestKeyringNoiseKeys(t *testing.T) {
 	// Once the first leaf expires, so does its Noise key.
 	if got := public(r, t0.Add(pintls.LeafLifetime+time.Minute)); len(got) != 1 || got[0] != held[1] {
 		t.Fatal("an expired leaf's Noise key is still held")
+	}
+}
+
+// A saved leaf whose extension has another OID is dropped on restore, and
+// the next rotation mints one under ExtensionOID.
+func TestRestoreDropsLeafWithoutExtension(t *testing.T) {
+	id, route := identity(t)
+	current := pintls.ExtensionOID
+	pintls.ExtensionOID = asn1.ObjectIdentifier{2, 25, 1466905015}
+	k := pintls.NewKeyring(id)
+	t0 := time.Now()
+	_, err := k.Rotate(t0)
+	pintls.ExtensionOID = current
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pintls.VerifyLeaf(k.Certificate(t0).Leaf, route, t0); err == nil {
+		t.Fatal("a leaf under another OID verified")
+	}
+	state, err := k.State()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := pintls.Restore(id, state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.Certificate(t0) != nil {
+		t.Fatal("kept a leaf under another OID")
+	}
+	if changed, err := r.Rotate(t0); err != nil || !changed {
+		t.Fatalf("rotate after the drop: changed %v, %v", changed, err)
+	}
+	if err := pintls.VerifyLeaf(r.Certificate(t0).Leaf, route, t0); err != nil {
+		t.Fatal(err)
 	}
 }

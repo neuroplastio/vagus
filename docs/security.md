@@ -43,7 +43,7 @@ Every key exchange that protects vagus traffic uses hybrid ML-KEM (FIPS 203), so
 The service's Ed25519 identity key vouches for its leaf certificates in two ways (`pkg/pin` and `pkg/pin/pintls`):
 
 - Signed statements: the identity key signs the SHA-256 hashes and validity windows of up to 4 current and upcoming leaf certificates, up to 4 X25519 Noise static keys, and up to 2 KiB of optional application data. The connector publishes this statement to the relay (`GET /v1/statements/<route-id>`). Because statements are self-authenticating, any channel can deliver them. Browsers verify the signature and key hash against the route ID and pass the leaf hashes to WebTransport's `serverCertificateHashes` (see [Browser client](browser.md#certificate-pinning) for refusal codes).
-- Leaf certificate extension: each leaf embeds the identity key's signature over its SubjectPublicKeyInfo in a non-critical X.509 extension (`pintls.ExtensionOID`). Go clients verify this extension during the TLS handshake via `pintls.ClientConfig(routeID, base)` without fetching a statement.
+- Leaf certificate extension: each leaf embeds the identity key's signature over its SubjectPublicKeyInfo in a non-critical X.509 extension (`pintls.ExtensionOID`, `1.3.6.1.4.1.67949.1.1`, under neuroplastio's IANA Private Enterprise Number). Go clients verify this extension during the TLS handshake via `pintls.ClientConfig(routeID, base)` without fetching a statement.
 
 Distinct domain-separation prefixes (`"vagus statement v1\x00"`, `"vagus leaf v1\x00"`, `"vagus pass v1\x00"`, `"vagus admission v1\x00"`, `"vagus clearance v1\x00"`, and the TLS exporter labels) prevent signatures from one context being replayed in another.
 

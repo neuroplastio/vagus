@@ -159,7 +159,12 @@ func Restore(identity ed25519.PrivateKey, state []byte) (*Keyring, error) {
 		if !ok || !priv.PublicKey.Equal(leaf.PublicKey) {
 			return nil, errors.New("pintls: a saved leaf's key doesn't match it")
 		}
-		if err := verifySignature(leaf, route); err != nil {
+		// A leaf without the extension, such as one minted under an earlier
+		// OID, can't be verified by any client: drop it, and Rotate mints a
+		// new one.
+		if err := verifySignature(leaf, route); errors.Is(err, errNoExtension) {
+			continue
+		} else if err != nil {
 			return nil, err
 		}
 		k.leaves = append(k.leaves, held{cert: &tls.Certificate{Certificate: [][]byte{l.Certificate}, PrivateKey: priv, Leaf: leaf}, noise: noise})
