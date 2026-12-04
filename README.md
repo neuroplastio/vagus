@@ -9,29 +9,8 @@ Reaching a private service from a browser through a tailnet DERP relay stacks TL
 - Post-quantum key exchange for relayed connections, WebSocket fallback, and the control tunnel.
 - Automatic end-to-end encrypted WebSocket fallback in the Wasm browser client when networks block UDP, plus short-lived encrypted invitations ([native handoff](docs/native-handoff.md)) for native peers that already have their own transport.
 
-```mermaid
-flowchart LR
-    client["Client<br/>Browser or QUIC"]
-
-    subgraph Relay["Untrusted relay"]
-        relay["vagus relay<br/>forwards by SNI"]
-    end
-
-    subgraph Tunnel["Outbound QUIC tunnel (vagus/1)"]
-        packets["Unread<br/>packets"]
-    end
-
-    subgraph Private["Behind NAT"]
-        conn["vagus connect<br/>local UDP"]
-        svc["Service<br/>terminates TLS"]
-    end
-
-    client -- "UDP" --> relay
-    relay --- packets
-    packets --- conn
-    conn -- "local UDP" --> svc
-    client <== "end-to-end TLS (relay never decrypts)" ==> svc
-```
+<!-- docs:figure text=docs/relay.ans text-narrow=docs/relay-tall.ans svg-narrow=docs/relay-tall.svg -->
+![An end-to-end TLS connection runs unbroken from Client (Browser or QUIC) through vagus relay, inside an outbound QUIC tunnel (vagus/1) crossing into the private network behind NAT, through vagus connect, and terminates at Service. The relay never decrypts application traffic.](docs/relay.svg)
 
 ## Trust
 
