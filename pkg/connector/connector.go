@@ -13,6 +13,7 @@ import (
 	"log/slog"
 	"math"
 	"net"
+	"net/netip"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -40,6 +41,9 @@ var (
 	ErrRelayFull        = errors.New("the relay holds as many connectors as it serves")
 	ErrStatementRefused = protocol.ErrStatementRefused
 	ErrNoSessions       = errors.New("the connector was dialed without WithSessions")
+	// ErrNotObserved means the relay told no address: it predates telling
+	// one.
+	ErrNotObserved = errors.New("the relay tells no observed address")
 )
 
 type Conn struct {
@@ -49,6 +53,9 @@ type Conn struct {
 	sessions   chan *Session
 	handshakes chan struct{}
 	noiseKeys  atomic.Pointer[[]*ecdh.PrivateKey]
+
+	address   atomic.Pointer[netip.AddrPort]
+	addresses chan netip.AddrPort
 }
 
 type Session struct {
@@ -60,9 +67,50 @@ func (s *Session) Origin() string { return s.origin }
 
 type Option func(*options)
 
-type options struct{ sessions bool }
+type options struct {
+	sessions  bool
+	transport *quic.Transport
+}
 
 func WithSessions() Option { return func(o *options) { o.sessions = true } }
+
+// WithTransport dials the relay from tr's socket, which the caller keeps
+// and may also listen and dial on, and asks the relay for the address it
+// sees the socket at: the one a NAT that maps by source alone also shows
+// peers. [Conn.Address] holds it, and [Conn.Addresses] tells each change.
+func WithTransport(tr *quic.Transport) Option {
+	return func(o *options) { o.transport = tr }
+}
+
+// Address is this connector's address as the relay sees it. It is zero
+// without [WithTransport], and from a relay that predates telling it.
+func (c *Conn) Address() netip.AddrPort {
+	if a := c.address.Load(); a != nil {
+		return *a
+	}
+	return netip.AddrPort{}
+}
+
+// Addresses receives the address each time the relay sees it change, the
+// latest only, for a connector dialed [WithTransport]; nil otherwise.
+func (c *Conn) Addresses() <-chan netip.AddrPort { return c.addresses }
+
+func (c *Conn) observe(a netip.AddrPort) {
+	if old := c.address.Swap(&a); old != nil && *old == a {
+		return
+	}
+	for {
+		select {
+		case c.addresses <- a:
+			return
+		default:
+		}
+		select {
+		case <-c.addresses:
+		default:
+		}
+	}
+}
 
 func (c *Conn) SetNoiseKeys(keys []*ecdh.PrivateKey) {
 	cloned := slices.Clone(keys)
@@ -101,22 +149,29 @@ func (s sessionStream) Abort() {
 	s.s.CancelWrite(0)
 }
 
-func (c *Conn) serveSessions() {
+func (c *Conn) serve() {
 	ctx := c.link.Conn().Context()
 	for {
-		s, r, origin, err := protocol.AcceptSession(ctx, c.link.Conn())
+		opened, err := protocol.Accept(ctx, c.link.Conn())
 		if err != nil {
 			if ctx.Err() != nil {
 				return
 			}
 			continue
 		}
+		if opened.Observed.IsValid() {
+			if c.addresses != nil {
+				c.observe(opened.Observed)
+			}
+			continue
+		}
+		s, r, origin := opened.Stream, opened.Reader, opened.Origin
 		refuse := func() {
 			s.CancelRead(protocol.CodeBadSession)
 			s.CancelWrite(protocol.CodeBadSession)
 		}
 		keys := c.noiseKeys.Load()
-		if keys == nil || len(*keys) == 0 {
+		if c.sessions == nil || keys == nil || len(*keys) == 0 {
 			refuse()
 			continue
 		}
@@ -163,21 +218,92 @@ func (c *Conn) Publish(ctx context.Context, statement []byte) error {
 	return c.link.Publish(ctx, statement)
 }
 
+// Probe times a round trip to the relay's control endpoint at address
+// without claiming a route.
 func Probe(ctx context.Context, address string, config *tls.Config) (time.Duration, error) {
-	if config == nil {
-		return 0, errors.New("relay TLS configuration required")
+	rtt, _, err := probe(ctx, nil, address, config)
+	return rtt, err
+}
+
+// Observe asks the relay at address for the address it sees tr's socket at,
+// without claiming a route. Two relays that see one socket at different
+// addresses mean a NAT that maps by destination, which [Punch] can't open.
+// A relay that predates telling it answers [ErrNotObserved].
+func Observe(ctx context.Context, address string, config *tls.Config, tr *quic.Transport) (netip.AddrPort, error) {
+	if tr == nil {
+		return netip.AddrPort{}, errors.New("a transport is required")
 	}
+	_, a, err := probe(ctx, tr, address, config)
+	if err == nil && !a.IsValid() {
+		err = ErrNotObserved
+	}
+	return a, err
+}
+
+func probe(ctx context.Context, tr *quic.Transport, address string, config *tls.Config) (time.Duration, netip.AddrPort, error) {
+	if config == nil {
+		return 0, netip.AddrPort{}, errors.New("relay TLS configuration required")
+	}
+	c, err := dial(ctx, tr, address, controlTLS(config), protocol.Config())
+	if err != nil {
+		return 0, netip.AddrPort{}, err
+	}
+	rtt, a, err := protocol.Ping(ctx, c)
+	_ = c.CloseWithError(protocol.CodeProbe, "probe")
+	return rtt, a, err
+}
+
+func controlTLS(config *tls.Config) *tls.Config {
 	cfg := config.Clone()
 	cfg.NextProtos = []string{protocol.ALPN}
 	cfg.MinVersion = tls.VersionTLS13
 	cfg.CurvePreferences = []tls.CurveID{protocol.KeyExchange}
-	c, err := quic.DialAddr(ctx, address, cfg, protocol.Config())
-	if err != nil {
-		return 0, err
+	return cfg
+}
+
+func dial(ctx context.Context, tr *quic.Transport, address string, cfg *tls.Config, qc *quic.Config) (*quic.Conn, error) {
+	if tr == nil {
+		return quic.DialAddr(ctx, address, cfg, qc)
 	}
-	rtt, err := protocol.Ping(ctx, c)
-	_ = c.CloseWithError(protocol.CodeProbe, "probe")
-	return rtt, err
+	network := "udp"
+	if local, ok := tr.Conn.LocalAddr().(*net.UDPAddr); ok && local.IP.To4() != nil {
+		network = "udp4"
+	}
+	a, err := net.ResolveUDPAddr(network, address)
+	if err != nil {
+		return nil, err
+	}
+	return tr.Dial(ctx, a, cfg, qc)
+}
+
+const (
+	punchCount    = 20
+	punchInterval = 100 * time.Millisecond
+)
+
+// Punch opens tr's NAT mapping toward peer, at the address a relay sees the
+// peer at, while the peer dials tr's socket at the address a relay sees it
+// at. It sends a one-byte datagram, which QUIC discards, at once and then
+// every 100 ms, 20 in all, until ctx ends. A NAT that maps by source alone
+// then lets the peer's next Initial through.
+func Punch(ctx context.Context, tr *quic.Transport, peer netip.AddrPort) error {
+	if tr == nil || !peer.IsValid() || peer.Port() == 0 {
+		return errors.New("a transport and the peer's address and port are required")
+	}
+	to := net.UDPAddrFromAddrPort(peer)
+	tick := time.NewTicker(punchInterval)
+	defer tick.Stop()
+	for range punchCount {
+		if _, err := tr.WriteTo([]byte{0}, to); err != nil {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+	return nil
 }
 
 func refusal(c *quic.Conn, err error) error {
@@ -216,19 +342,15 @@ func Dial(ctx context.Context, address string, config *tls.Config, signer crypto
 	if !ok || len(key) != ed25519.PublicKeySize {
 		return nil, errors.New("identity key must be Ed25519")
 	}
-	cfg := config.Clone()
-	cfg.NextProtos = []string{protocol.ALPN}
-	cfg.MinVersion = tls.VersionTLS13
-	cfg.CurvePreferences = []tls.CurveID{protocol.KeyExchange}
 	qc := protocol.Config()
 	if o.sessions {
 		qc = protocol.SessionConfig()
 	}
-	c, err := quic.DialAddr(ctx, address, cfg, qc)
+	c, err := dial(ctx, o.transport, address, controlTLS(config), qc)
 	if err != nil {
 		return nil, err
 	}
-	l, err := protocol.Prove(ctx, c, mode, signer, key, o.sessions)
+	l, err := protocol.Prove(ctx, c, signer, protocol.Hello{Mode: mode, Sessions: o.sessions, Observe: o.transport != nil})
 	if err != nil {
 		if named := refusal(c, err); named != nil {
 			return nil, named
@@ -240,7 +362,15 @@ func Dial(ctx context.Context, address string, config *tls.Config, signer crypto
 	if o.sessions {
 		conn.sessions = make(chan *Session, sessionBacklog)
 		conn.handshakes = make(chan struct{}, maxHandshakes)
-		go conn.serveSessions()
+	}
+	if o.transport != nil {
+		conn.addresses = make(chan netip.AddrPort, 1)
+		if a := l.Address(); a.IsValid() {
+			conn.address.Store(&a)
+		}
+	}
+	if o.sessions || o.transport != nil {
+		go conn.serve()
 	}
 	return conn, nil
 }

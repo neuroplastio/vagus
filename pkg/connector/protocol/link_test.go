@@ -94,7 +94,7 @@ func TestLinkSendDropsEmptyAndOversizeStreamPayload(t *testing.T) {
 	}
 	defer func() { _ = clientConn.CloseWithError(0, "") }()
 
-	clientLink, err := protocol.Prove(ctx, clientConn, protocol.ModeStream, priv, pub, false)
+	clientLink, err := protocol.Prove(ctx, clientConn, priv, protocol.Hello{Mode: protocol.ModeStream})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestAdmitRejectsDatagramModeWithoutPeerSupport(t *testing.T) {
 	}
 	defer func() { _ = ln.Close() }()
 
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -155,7 +155,7 @@ func TestAdmitRejectsDatagramModeWithoutPeerSupport(t *testing.T) {
 	}
 	defer func() { _ = c.CloseWithError(0, "") }()
 
-	if _, err := protocol.Prove(ctx, c, protocol.ModeDatagram, priv, pub, false); err == nil {
+	if _, err := protocol.Prove(ctx, c, priv, protocol.Hello{Mode: protocol.ModeDatagram}); err == nil {
 		t.Fatal("expected Prove to fail when peer disables datagrams")
 	}
 	if err := <-admitErr; err == nil {
@@ -190,7 +190,7 @@ func TestProveHonorsContextCancellation(t *testing.T) {
 		<-t.Context().Done()
 	}()
 
-	pub, priv, err := ed25519.GenerateKey(rand.Reader)
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,7 +203,7 @@ func TestProveHonorsContextCancellation(t *testing.T) {
 	proveCtx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
-		_, err := protocol.Prove(proveCtx, c, protocol.ModeStream, priv, pub, false)
+		_, err := protocol.Prove(proveCtx, c, priv, protocol.Hello{Mode: protocol.ModeStream})
 		done <- err
 	}()
 	<-accepted
@@ -307,7 +307,7 @@ func TestAdmitNamesTheClaimedRoute(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := protocol.Prove(ctx, c, protocol.ModeStream, failingSigner{pub}, pub, false); err == nil {
+	if _, err := protocol.Prove(ctx, c, failingSigner{pub}, protocol.Hello{Mode: protocol.ModeStream}); err == nil {
 		t.Fatal("proved without a key")
 	}
 	_ = c.CloseWithError(1, "admission failed")
@@ -347,7 +347,7 @@ func TestAdmitSeesAProbe(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := protocol.Ping(ctx, c); err != nil {
+	if _, _, err := protocol.Ping(ctx, c); err != nil {
 		t.Fatal(err)
 	}
 	_ = c.CloseWithError(protocol.CodeProbe, "probe")

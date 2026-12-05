@@ -332,6 +332,9 @@ func (r *router) hold(ctx context.Context, c *quic.Conn) {
 	if l.Confirm() != nil {
 		return
 	}
+	if l.Observes() {
+		sendWG.Go(func() { watchAddress(c) })
+	}
 	sendWG.Go(func() {
 		keep := func(b []byte) error {
 			if _, err := pin.Open(b, id); err != nil {
@@ -738,6 +741,35 @@ func (r *router) isOverloaded() bool {
 	}
 	r.refused.Overloaded++
 	return true
+}
+
+// observePeriod is how often the relay looks for a connector that asked
+// having moved: a NAT that rebinds, or a network change under the socket.
+const observePeriod = 5 * time.Second
+
+// watchAddress tells a connector its address each time the relay sees it
+// at a new one.
+func watchAddress(c *quic.Conn) {
+	seen := c.RemoteAddr().String()
+	tick := time.NewTicker(observePeriod)
+	defer tick.Stop()
+	for {
+		select {
+		case <-c.Context().Done():
+			return
+		case <-tick.C:
+		}
+		now := c.RemoteAddr().String()
+		if now == seen {
+			continue
+		}
+		ctx, cancel := context.WithTimeout(c.Context(), 10*time.Second)
+		err := protocol.SendObserved(ctx, c)
+		cancel()
+		if err == nil {
+			seen = now
+		}
+	}
 }
 
 func withoutAddresses(err error) error {

@@ -149,7 +149,7 @@ func TestRelayRefusesForeignStatement(t *testing.T) {
 	public, control := socket(t), socket(t)
 	relayCert, relayRoots := certificate(t, "control.test")
 	go func() { _ = relay.Serve(ctx, public, control, "relay.test", relayCert, relay.Options{}) }()
-	pub, key, err := ed25519.GenerateKey(rand.Reader)
+	_, key, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestRelayRefusesForeignStatement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := protocol.Prove(ctx, c, protocol.ModeStream, key, pub, false)
+	l, err := protocol.Prove(ctx, c, key, protocol.Hello{Mode: protocol.ModeStream})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,8 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"net"
+	"net/netip"
 	"sync"
 	"time"
 
@@ -28,8 +30,43 @@ const (
 
 var ErrStatementRefused = errors.New("the relay refused the statement")
 
+// maxAddress bounds an address on the wire, "[IPv6%zone]:port" included,
+// and the hello's mode.
+const maxAddress = 64
+
+// Hello is what a connector asks of the relay as it proves its key.
+type Hello struct {
+	// Mode is ModeStream or ModeDatagram.
+	Mode string
+	// Sessions lets the relay open sessions to the connector.
+	Sessions bool
+	// Observe asks the relay for the address it sees the connector at, in
+	// the challenge, and again whenever it changes.
+	Observe bool
+}
+
+// Observed is the address c's peer sees it at, for a relay to tell a
+// connector: the unmapped form of the remote UDP address.
+func observed(c *quic.Conn) string {
+	if a, ok := c.RemoteAddr().(*net.UDPAddr); ok {
+		ap := a.AddrPort()
+		return netip.AddrPortFrom(ap.Addr().Unmap(), ap.Port()).String()
+	}
+	return ""
+}
+
+func parseAddress(s string) netip.AddrPort {
+	a, err := netip.ParseAddrPort(s)
+	if err != nil || !a.Addr().IsValid() || a.Port() == 0 {
+		return netip.AddrPort{}
+	}
+	return a
+}
+
 type Link struct {
 	sessions   bool
+	observe    bool
+	address    netip.AddrPort
 	conn       *quic.Conn
 	stream     *quic.Stream
 	reader     packetReader
@@ -71,7 +108,7 @@ func getReader(s io.Reader) *msgp.Reader {
 	r := readers.Get().(*msgp.Reader)
 	r.Reset(s)
 	r.SetMaxRecursionDepth(2)
-	r.SetMaxStringLength(16)
+	r.SetMaxStringLength(maxAddress)
 	return r
 }
 
@@ -148,9 +185,15 @@ func ctxErr(ctx context.Context, err error) error {
 	return err
 }
 
-func Prove(ctx context.Context, c *quic.Conn, mode string, signer crypto.Signer, key ed25519.PublicKey, sessions bool) (*Link, error) {
-	if mode != ModeStream && mode != ModeDatagram {
-		return nil, fmt.Errorf("unknown framing %q", mode)
+// Prove admits a connector over c: it says hello, signs the challenge with
+// signer, an Ed25519 key, and waits for the relay to admit it.
+func Prove(ctx context.Context, c *quic.Conn, signer crypto.Signer, h Hello) (*Link, error) {
+	if h.Mode != ModeStream && h.Mode != ModeDatagram {
+		return nil, fmt.Errorf("unknown framing %q", h.Mode)
+	}
+	key, ok := signer.Public().(ed25519.PublicKey)
+	if !ok || len(key) != ed25519.PublicKeySize {
+		return nil, errors.New("identity key must be Ed25519")
 	}
 	s, err := c.OpenStreamSync(ctx)
 	if err != nil {
@@ -168,14 +211,14 @@ func Prove(ctx context.Context, c *quic.Conn, mode string, signer crypto.Signer,
 			putReader(r)
 		}
 	}()
-	if err := send(s, &msgHello{Mode: mode, Key: key, Sessions: sessions}); err != nil {
+	if err := send(s, &msgHello{Mode: h.Mode, Key: key, Sessions: h.Sessions, Observe: h.Observe}); err != nil {
 		return nil, ctxErr(ctx, err)
 	}
 	var ch msgChallenge
 	if err := ch.DecodeMsg(r); err != nil || len(ch.Nonce) != 32 {
 		return nil, ctxErr(ctx, errors.New("missing admission challenge"))
 	}
-	transcript, err := challenge(c, ch.Nonce, mode)
+	transcript, err := challenge(c, ch.Nonce, h.Mode)
 	if err != nil {
 		return nil, err
 	}
@@ -186,8 +229,8 @@ func Prove(ctx context.Context, c *quic.Conn, mode string, signer crypto.Signer,
 	if err := send(s, &msgProof{Signature: sig}); err != nil {
 		return nil, ctxErr(ctx, err)
 	}
-	var ok msgAdmitted
-	if err := ok.DecodeMsg(r); err != nil {
+	var admitted msgAdmitted
+	if err := admitted.DecodeMsg(r); err != nil {
 		return nil, ctxErr(ctx, err)
 	}
 	if !stop() {
@@ -197,8 +240,12 @@ func Prove(ctx context.Context, c *quic.Conn, mode string, signer crypto.Signer,
 		return nil, err
 	}
 	held = true
-	l := newLink(c, s, mode, r)
-	l.sessions = sessions
+	l := newLink(c, s, h.Mode, r)
+	l.sessions = h.Sessions
+	l.observe = h.Observe
+	if h.Observe {
+		l.address = parseAddress(ch.Address)
+	}
 	return l, nil
 }
 
@@ -232,7 +279,11 @@ func Admit(ctx context.Context, c *quic.Conn) (*Link, string, error) {
 	if _, err := rand.Read(nonce[:]); err != nil {
 		return nil, id, err
 	}
-	if err := send(s, &msgChallenge{Nonce: nonce[:]}); err != nil {
+	ch := msgChallenge{Nonce: nonce[:]}
+	if hello.Observe {
+		ch.Address = observed(c)
+	}
+	if err := send(s, &ch); err != nil {
 		return nil, id, err
 	}
 	var proof msgProof
@@ -249,10 +300,19 @@ func Admit(ctx context.Context, c *quic.Conn) (*Link, string, error) {
 	held = true
 	l := newLink(c, s, hello.Mode, r)
 	l.sessions = hello.Sessions
+	l.observe = hello.Observe
 	return l, id, nil
 }
 
 func (l *Link) Sessions() bool { return l.sessions }
+
+// Observes says whether the connector asked for the address the relay sees
+// it at.
+func (l *Link) Observes() bool { return l.observe }
+
+// Address is the connector's address as the relay saw it at admission: zero
+// unless the connector asked and the relay answered.
+func (l *Link) Address() netip.AddrPort { return l.address }
 
 func OpenSession(ctx context.Context, c *quic.Conn, origin string) (*quic.Stream, error) {
 	if len(origin) > MaxOrigin {
@@ -264,7 +324,7 @@ func OpenSession(ctx context.Context, c *quic.Conn, origin string) (*quic.Stream
 	}
 	_ = s.SetWriteDeadline(handshakeDeadline(ctx))
 	stop := context.AfterFunc(ctx, func() { _ = s.SetWriteDeadline(time.Now()) })
-	err = send(s, &msgSession{Origin: origin})
+	err = send(s, &msgOpened{Origin: origin})
 	if !stop() && err == nil {
 		err = ctx.Err()
 	}
@@ -277,27 +337,65 @@ func OpenSession(ctx context.Context, c *quic.Conn, origin string) (*quic.Stream
 	return s, nil
 }
 
-func AcceptSession(ctx context.Context, c *quic.Conn) (*quic.Stream, io.Reader, string, error) {
+// SendObserved tells a connector that asked the address the relay now sees
+// it at.
+func SendObserved(ctx context.Context, c *quic.Conn) error {
+	s, err := c.OpenStreamSync(ctx)
+	if err != nil {
+		return err
+	}
+	defer s.CancelRead(0)
+	if err := s.SetWriteDeadline(handshakeDeadline(ctx)); err != nil {
+		return err
+	}
+	if err := send(s, &msgOpened{Observed: observed(c)}); err != nil {
+		s.CancelWrite(0)
+		return err
+	}
+	return s.Close()
+}
+
+// Opened is a stream the relay opened: a session, or the connector's new
+// address.
+type Opened struct {
+	// Stream and Reader carry a session from Origin; nil for an address.
+	Stream *quic.Stream
+	Reader io.Reader
+	Origin string
+	// Observed is the connector's address as the relay now sees it.
+	Observed netip.AddrPort
+}
+
+// Accept takes the next stream the relay opens.
+func Accept(ctx context.Context, c *quic.Conn) (Opened, error) {
 	s, err := c.AcceptStream(ctx)
 	if err != nil {
-		return nil, nil, "", err
+		return Opened{}, err
 	}
 	if err := s.SetReadDeadline(handshakeDeadline(ctx)); err != nil {
-		return nil, nil, "", err
+		return Opened{}, err
 	}
 	r := msgp.NewReaderSize(s, 4096)
 	r.SetMaxRecursionDepth(2)
 	r.SetMaxStringLength(MaxOrigin)
-	var m msgSession
+	var m msgOpened
 	if err := m.DecodeMsg(r); err != nil {
 		s.CancelRead(CodeBadSession)
 		s.CancelWrite(CodeBadSession)
-		return nil, nil, "", errors.New("invalid session header")
+		return Opened{}, errors.New("invalid stream header")
+	}
+	if m.Origin == "" && m.Observed != "" {
+		s.CancelRead(0)
+		s.CancelWrite(0)
+		if a := parseAddress(m.Observed); a.IsValid() {
+			return Opened{Observed: a}, nil
+		}
+		return Opened{}, errors.New("invalid address")
 	}
 	if err := s.SetReadDeadline(time.Time{}); err != nil {
-		return nil, nil, "", err
+		return Opened{}, err
 	}
-	return s, r.R, m.Origin, nil
+	return Opened{Stream: s, Reader: r.R, Origin: m.Origin}, nil
 }
 
 func (l *Link) Send(id uint32, p []byte) error {
@@ -386,32 +484,35 @@ func (l *Link) Confirm() error {
 
 func (l *Link) Close() error { return l.conn.CloseWithError(0, "") }
 
-func Ping(ctx context.Context, c *quic.Conn) (time.Duration, error) {
+// Ping says hello under a throwaway key and times the challenge. It returns
+// the address the relay sees c at, zero from a relay that predates it. The
+// caller closes c with CodeProbe.
+func Ping(ctx context.Context, c *quic.Conn) (time.Duration, netip.AddrPort, error) {
 	key, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
-		return 0, err
+		return 0, netip.AddrPort{}, err
 	}
 	s, err := c.OpenStreamSync(ctx)
 	if err != nil {
-		return 0, err
+		return 0, netip.AddrPort{}, err
 	}
 	defer s.CancelRead(0)
 	if err := s.SetDeadline(handshakeDeadline(ctx)); err != nil {
-		return 0, err
+		return 0, netip.AddrPort{}, err
 	}
 	stop := context.AfterFunc(ctx, func() { _ = s.SetDeadline(time.Now()) })
 	defer stop()
 	r := getReader(s)
 	defer putReader(r)
 	start := time.Now()
-	if err := send(s, &msgHello{Mode: ModeStream, Key: key}); err != nil {
-		return 0, ctxErr(ctx, err)
+	if err := send(s, &msgHello{Mode: ModeStream, Key: key, Observe: true}); err != nil {
+		return 0, netip.AddrPort{}, ctxErr(ctx, err)
 	}
 	var ch msgChallenge
 	if err := ch.DecodeMsg(r); err != nil || len(ch.Nonce) != 32 {
-		return 0, ctxErr(ctx, errors.New("missing admission challenge"))
+		return 0, netip.AddrPort{}, ctxErr(ctx, errors.New("missing admission challenge"))
 	}
-	return time.Since(start), nil
+	return time.Since(start), parseAddress(ch.Address), nil
 }
 
 func (l *Link) Conn() *quic.Conn { return l.conn }

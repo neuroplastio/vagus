@@ -93,6 +93,12 @@ func (z *msgChallenge) DecodeMsg(dc *msgp.Reader) (err error) {
 				err = msgp.WrapError(err, "Nonce")
 				return
 			}
+		case "address":
+			z.Address, err = dc.ReadString()
+			if err != nil {
+				err = msgp.WrapError(err, "Address")
+				return
+			}
 		default:
 			err = dc.Skip()
 			if err != nil {
@@ -106,9 +112,9 @@ func (z *msgChallenge) DecodeMsg(dc *msgp.Reader) (err error) {
 
 // EncodeMsg implements msgp.Encodable
 func (z *msgChallenge) EncodeMsg(en *msgp.Writer) (err error) {
-	// map header, size 1
+	// map header, size 2
 	// write "nonce"
-	err = en.Append(0x81, 0xa5, 0x6e, 0x6f, 0x6e, 0x63, 0x65)
+	err = en.Append(0x82, 0xa5, 0x6e, 0x6f, 0x6e, 0x63, 0x65)
 	if err != nil {
 		return
 	}
@@ -117,12 +123,22 @@ func (z *msgChallenge) EncodeMsg(en *msgp.Writer) (err error) {
 		err = msgp.WrapError(err, "Nonce")
 		return
 	}
+	// write "address"
+	err = en.Append(0xa7, 0x61, 0x64, 0x64, 0x72, 0x65, 0x73, 0x73)
+	if err != nil {
+		return
+	}
+	err = en.WriteString(z.Address)
+	if err != nil {
+		err = msgp.WrapError(err, "Address")
+		return
+	}
 	return
 }
 
 // Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
 func (z *msgChallenge) Msgsize() (s int) {
-	s = 1 + 6 + msgp.BytesPrefixSize + len(z.Nonce)
+	s = 1 + 6 + msgp.BytesPrefixSize + len(z.Nonce) + 8 + msgp.StringPrefixSize + len(z.Address)
 	return
 }
 
@@ -169,6 +185,12 @@ func (z *msgHello) DecodeMsg(dc *msgp.Reader) (err error) {
 				err = msgp.WrapError(err, "Sessions")
 				return
 			}
+		case "observe":
+			z.Observe, err = dc.ReadBool()
+			if err != nil {
+				err = msgp.WrapError(err, "Observe")
+				return
+			}
 		default:
 			err = dc.Skip()
 			if err != nil {
@@ -182,9 +204,9 @@ func (z *msgHello) DecodeMsg(dc *msgp.Reader) (err error) {
 
 // EncodeMsg implements msgp.Encodable
 func (z *msgHello) EncodeMsg(en *msgp.Writer) (err error) {
-	// map header, size 3
+	// map header, size 4
 	// write "mode"
-	err = en.Append(0x83, 0xa4, 0x6d, 0x6f, 0x64, 0x65)
+	err = en.Append(0x84, 0xa4, 0x6d, 0x6f, 0x64, 0x65)
 	if err != nil {
 		return
 	}
@@ -213,12 +235,99 @@ func (z *msgHello) EncodeMsg(en *msgp.Writer) (err error) {
 		err = msgp.WrapError(err, "Sessions")
 		return
 	}
+	// write "observe"
+	err = en.Append(0xa7, 0x6f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x65)
+	if err != nil {
+		return
+	}
+	err = en.WriteBool(z.Observe)
+	if err != nil {
+		err = msgp.WrapError(err, "Observe")
+		return
+	}
 	return
 }
 
 // Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
 func (z *msgHello) Msgsize() (s int) {
-	s = 1 + 5 + msgp.StringPrefixSize + len(z.Mode) + 4 + msgp.BytesPrefixSize + len(z.Key) + 9 + msgp.BoolSize
+	s = 1 + 5 + msgp.StringPrefixSize + len(z.Mode) + 4 + msgp.BytesPrefixSize + len(z.Key) + 9 + msgp.BoolSize + 8 + msgp.BoolSize
+	return
+}
+
+// DecodeMsg implements msgp.Decodable
+func (z *msgOpened) DecodeMsg(dc *msgp.Reader) (err error) {
+	var field []byte
+	_ = field
+	var zb0001 uint32
+	zb0001, err = dc.ReadMapHeader()
+	if err != nil {
+		err = msgp.WrapError(err)
+		return
+	}
+	if zb0001 > z2c18a699limitMaps {
+		err = msgp.ErrLimitExceeded
+		return
+	}
+	for zb0001 > 0 {
+		zb0001--
+		field, err = dc.ReadMapKeyPtr()
+		if err != nil {
+			err = msgp.WrapError(err)
+			return
+		}
+		switch msgp.UnsafeString(field) {
+		case "origin":
+			z.Origin, err = dc.ReadString()
+			if err != nil {
+				err = msgp.WrapError(err, "Origin")
+				return
+			}
+		case "observed":
+			z.Observed, err = dc.ReadString()
+			if err != nil {
+				err = msgp.WrapError(err, "Observed")
+				return
+			}
+		default:
+			err = dc.Skip()
+			if err != nil {
+				err = msgp.WrapError(err)
+				return
+			}
+		}
+	}
+	return
+}
+
+// EncodeMsg implements msgp.Encodable
+func (z msgOpened) EncodeMsg(en *msgp.Writer) (err error) {
+	// map header, size 2
+	// write "origin"
+	err = en.Append(0x82, 0xa6, 0x6f, 0x72, 0x69, 0x67, 0x69, 0x6e)
+	if err != nil {
+		return
+	}
+	err = en.WriteString(z.Origin)
+	if err != nil {
+		err = msgp.WrapError(err, "Origin")
+		return
+	}
+	// write "observed"
+	err = en.Append(0xa8, 0x6f, 0x62, 0x73, 0x65, 0x72, 0x76, 0x65, 0x64)
+	if err != nil {
+		return
+	}
+	err = en.WriteString(z.Observed)
+	if err != nil {
+		err = msgp.WrapError(err, "Observed")
+		return
+	}
+	return
+}
+
+// Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
+func (z msgOpened) Msgsize() (s int) {
+	s = 1 + 7 + msgp.StringPrefixSize + len(z.Origin) + 9 + msgp.StringPrefixSize + len(z.Observed)
 	return
 }
 
@@ -283,67 +392,6 @@ func (z *msgProof) EncodeMsg(en *msgp.Writer) (err error) {
 // Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
 func (z *msgProof) Msgsize() (s int) {
 	s = 1 + 10 + msgp.BytesPrefixSize + len(z.Signature)
-	return
-}
-
-// DecodeMsg implements msgp.Decodable
-func (z *msgSession) DecodeMsg(dc *msgp.Reader) (err error) {
-	var field []byte
-	_ = field
-	var zb0001 uint32
-	zb0001, err = dc.ReadMapHeader()
-	if err != nil {
-		err = msgp.WrapError(err)
-		return
-	}
-	if zb0001 > z2c18a699limitMaps {
-		err = msgp.ErrLimitExceeded
-		return
-	}
-	for zb0001 > 0 {
-		zb0001--
-		field, err = dc.ReadMapKeyPtr()
-		if err != nil {
-			err = msgp.WrapError(err)
-			return
-		}
-		switch msgp.UnsafeString(field) {
-		case "origin":
-			z.Origin, err = dc.ReadString()
-			if err != nil {
-				err = msgp.WrapError(err, "Origin")
-				return
-			}
-		default:
-			err = dc.Skip()
-			if err != nil {
-				err = msgp.WrapError(err)
-				return
-			}
-		}
-	}
-	return
-}
-
-// EncodeMsg implements msgp.Encodable
-func (z msgSession) EncodeMsg(en *msgp.Writer) (err error) {
-	// map header, size 1
-	// write "origin"
-	err = en.Append(0x81, 0xa6, 0x6f, 0x72, 0x69, 0x67, 0x69, 0x6e)
-	if err != nil {
-		return
-	}
-	err = en.WriteString(z.Origin)
-	if err != nil {
-		err = msgp.WrapError(err, "Origin")
-		return
-	}
-	return
-}
-
-// Msgsize returns an upper bound estimate of the number of bytes occupied by the serialized message
-func (z msgSession) Msgsize() (s int) {
-	s = 1 + 7 + msgp.StringPrefixSize + len(z.Origin)
 	return
 }
 

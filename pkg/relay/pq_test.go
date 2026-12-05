@@ -62,7 +62,7 @@ func TestRelayRequiresPostQuantumKeyExchange(t *testing.T) {
 				t.Fatalf("control link key exchange %v", got)
 			}
 			// quic-go v0.59.0 can panic closing straight after the dial.
-			if _, err := protocol.Ping(ctx, conn); err != nil {
+			if _, _, err := protocol.Ping(ctx, conn); err != nil {
 				t.Fatal(err)
 			}
 		})

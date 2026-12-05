@@ -38,15 +38,16 @@ Control messages are MessagePack maps keyed by field name, written back-to-back 
 
 | Message | Sender | Fields |
 | --- | --- | --- |
-| `hello` | Connector | `mode`: `"stream"` or `"datagram"`; `key`: 32-byte Ed25519 public key (`bin`); `sessions`: accepts browser WebSocket sessions (`bool`) |
-| `challenge` | Relay | `nonce`: 32 random bytes (`bin`) |
+| `hello` | Connector | `mode`: `"stream"` or `"datagram"`; `key`: 32-byte Ed25519 public key (`bin`); `sessions`: accepts browser WebSocket sessions (`bool`); `observe`: asks for the address the relay sees it at (`bool`, optional) |
+| `challenge` | Relay | `nonce`: 32 random bytes (`bin`); `address`: the connector's address as the relay sees it, `"203.0.113.7:41641"` or `"[2001:db8::7]:41641"` (`str`), only when `hello` asked |
 | `proof` | Connector | `signature`: 64-byte Ed25519 signature (`bin`) |
 | `admitted` | Relay | Empty map `{}` |
 | `statement` | Connector | `statement`: signed statement, 1 to 4,096 bytes (`bin`) |
 | `stored` | Relay | Empty map `{}` |
 | `session` | Relay | `origin`: page `Origin` header, up to 256 bytes (`str`) |
+| `observed` | Relay | `observed`: the connector's new address, as in `challenge` (`str`) |
 
-Admission runs on the first bidirectional stream opened by the connector under a 10-second deadline on both ends (`hello`, `challenge`, `proof`, `admitted`). Readers enforce limits before allocating: at most 8 map fields, strings up to 16 bytes (256 bytes for `session.origin`), and per-field byte limits.
+Admission runs on the first bidirectional stream opened by the connector under a 10-second deadline on both ends (`hello`, `challenge`, `proof`, `admitted`). Readers enforce limits before allocating: at most 8 map fields, strings up to 64 bytes (256 bytes for `session.origin`), and per-field byte limits.
 
 ### Admission handshake
 
@@ -91,7 +92,21 @@ The client submits a clearance in the same `pass` field of a ticket request. Onl
 
 ### Round-trip probe
 
-`connector.Probe` opens a control connection, sends `hello` with a throwaway key, waits for `challenge`, and closes the connection with application error `5` (`"probe"`) without claiming a route. The relay logs no failed admission for it.
+`connector.Probe` opens a control connection, sends `hello` with a throwaway key and `observe`, waits for `challenge`, and closes the connection with application error `5` (`"probe"`) without claiming a route. The relay logs no failed admission for it. `connector.Observe` is the same probe from the caller's own socket, for the `address` in the challenge.
+
+### Observed address
+
+A connector that sets `observe` in `hello` learns the address the relay sees it at: the source address and port of its control link, the public side of any NAT in between. It's the connector's own address, so the relay tells nothing it didn't already see. Two nodes that each learn their address on the socket they also listen and dial on can then connect directly:
+
+1. Each node dials its relay from one UDP socket, the one it listens on (`connector.WithTransport`), and reads its address from `challenge`.
+2. The nodes swap addresses over a channel of their own, such as a link through the relay.
+3. The listener sends stray datagrams from its socket toward the dialer's address (`connector.Punch`) while the dialer sends its QUIC Initial to the listener's address. The stray datagrams open the listener's NAT for the dialer; the Initial opens the dialer's.
+
+This works through NATs that map a socket to one public port for every destination (cone NATs, port-restricted ones included). A NAT that maps each destination to another port (symmetric) shows two relays two addresses for one socket; a node that sees that stays on the relay. `connector.Observe` asks a second site without claiming a route.
+
+The relay looks at each observing link's remote address every 5 seconds. When a NAT rebinds or the network under the socket changes, it opens a stream to the connector holding only `observed` and closes it. A stream the relay opens starts with a map holding `origin` (a session follows) or `observed` (nothing follows). Without `observe`, the relay sends neither `address` nor `observed`.
+
+An older relay ignores `observe` and sends no `address`; the connector then has no observed address and stays on the relay. An older connector never sets `observe`.
 
 ## Client SNI routing and data flow
 

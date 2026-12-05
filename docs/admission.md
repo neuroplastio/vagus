@@ -111,6 +111,8 @@ t, err := admit.Fetch(ctx, http.DefaultClient, admit.Request{
 
 On a `401` whose `Date` is more than a minute from `At`, `admit.Fetch` signs once more at the relay's time. The relay logs no pass contents.
 
+A program and a service that can reach each other directly need no ticket: once each knows its [observed address](protocol.md#observed-address) and the service has punched toward the program, the program dials the service's address itself, and the relay sees none of that connection. A ticket is for the way through the relay, which stays the fallback.
+
 ### Using a pass
 
 ```js
