@@ -37,6 +37,9 @@ type ticket struct {
 	ip       netip.Addr
 	endpoint *connector
 	expires  time.Time
+	// native marks a ticket a route's pass got without an Origin: a program,
+	// not a page. Its Initial may offer any ALPN; a page's must offer h3.
+	native bool
 }
 
 type window struct {
@@ -310,30 +313,39 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	i := r.issuer
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Vary", "Origin")
+	// A request without an Origin comes from a program, not a page: only a
+	// route's pass admits it, and its ticket may offer any ALPN.
+	native := len(req.Header.Values("Origin")) == 0
 	origin := req.Header.Get("Origin")
-	if len(req.Header.Values("Origin")) != 1 || !i.origins[origin] {
-		w.WriteHeader(http.StatusForbidden)
-		return
+	if !native {
+		if len(req.Header.Values("Origin")) != 1 || !i.origins[origin] {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Access-Control-Allow-Origin", origin)
 	}
-	w.Header().Set("Access-Control-Allow-Origin", origin)
 	id := strings.TrimPrefix(req.URL.Path, "/v1/routes/")
 	if id == req.URL.Path || !isEndpointLabel(id) {
 		w.WriteHeader(http.StatusNotFound)
 		return
 	}
-	if req.Method == http.MethodOptions {
+	if req.Method == http.MethodOptions && !native {
 		w.Header().Set("Access-Control-Allow-Methods", "POST")
 		w.Header().Set("Access-Control-Allow-Headers", "Vagus-Challenge, Content-Type, "+ClearanceKeyHeader)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
 	if req.Method != http.MethodPost {
-		w.Header().Set("Allow", "POST, OPTIONS")
+		if native {
+			w.Header().Set("Allow", "POST")
+		} else {
+			w.Header().Set("Allow", "POST, OPTIONS")
+		}
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
 	addr, err := netip.ParseAddrPort(req.RemoteAddr)
-	if err != nil || req.Header.Get("Sec-Fetch-Mode") != "cors" || req.Header.Get("Sec-Fetch-Dest") != "empty" {
+	if err != nil || !native && (req.Header.Get("Sec-Fetch-Mode") != "cors" || req.Header.Get("Sec-Fetch-Dest") != "empty") {
 		w.WriteHeader(http.StatusForbidden)
 		return
 	}
@@ -357,7 +369,12 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 	passed := false
-	if media, _, _ := mime.ParseMediaType(req.Header.Get("Content-Type")); media == AdmissionContentType {
+	media, _, _ := mime.ParseMediaType(req.Header.Get("Content-Type"))
+	if native && media != AdmissionContentType {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if media == AdmissionContentType {
 		body, err := io.ReadAll(io.LimitReader(req.Body, pin.MaxAdmission+1))
 		if err != nil {
 			w.WriteHeader(http.StatusBadRequest)
@@ -374,7 +391,7 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		now := time.Now()
 		share := "route " + id
 		p, at, err := pin.VerifyAdmission(body, id+r.suffix, now)
-		if err != nil && i.clearer != nil {
+		if err != nil && i.clearer != nil && !native {
 			p, at, err = i.clearer.VerifyAdmission(body, id+r.suffix, origin, now)
 			share = "origin " + origin
 		}
@@ -452,7 +469,7 @@ func (r *router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 		r.refused.Source++
 		status = http.StatusTooManyRequests
 	default:
-		i.tickets[label] = ticket{ip: ip, endpoint: target, expires: time.Now().Add(30 * time.Second)}
+		i.tickets[label] = ticket{ip: ip, endpoint: target, expires: time.Now().Add(30 * time.Second), native: native}
 		i.waiting[ip]++
 	}
 	r.mu.Unlock()

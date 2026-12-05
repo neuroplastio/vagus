@@ -21,7 +21,7 @@ func TestSharedHTTPS(t *testing.T) {
 		admitted, native bool
 		issue, preflight int
 	}{
-		{"browser", true, false, 403, 204}, {"native", false, true, 201, 404}, {"both", true, true, 201, 204},
+		{"browser", true, false, 404, 204}, {"native", false, true, 201, 404}, {"both", true, true, 201, 204},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			r := &router{}
@@ -51,8 +51,8 @@ func TestSharedHTTPS(t *testing.T) {
 			if tt.native && do(http.MethodPost, handoff.Path, origin) != 415 {
 				t.Fatal("native handler accepted browser origin")
 			}
-			if tt.admitted && do(http.MethodPost, routes, "") != 403 {
-				t.Fatal("native caller crossed into browser admission")
+			if tt.admitted && do(http.MethodPost, routes, "") != 401 {
+				t.Fatal("a program without a pass got past admission")
 			}
 		})
 	}

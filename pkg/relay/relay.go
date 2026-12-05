@@ -477,7 +477,8 @@ func (r *router) selectRoute(addr netip.AddrPort, b []byte) (*route, [][]byte) {
 	l := r.endpoints[id]
 	if r.issuer != nil {
 		label, stable, found := strings.Cut(id, ".")
-		if !h3 || !found || r.endpoints[stable] == nil || r.issuer.tickets[label].endpoint != r.endpoints[stable] {
+		t, issued := r.issuer.tickets[label]
+		if !found || !issued || r.endpoints[stable] == nil || t.endpoint != r.endpoints[stable] || !h3 && !t.native {
 			r.dropUnticketed()
 			return nil, nil
 		}

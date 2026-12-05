@@ -9,7 +9,7 @@ description: Restrict relay routing to allowed web origins using single-use HTTP
 
 Browser admission restricts a relay so it opens routes only for web pages served from an operator-approved list of origins. It applies to every connector on that relay. Without admission, the relay routes directly by `<route-id>.<domain>`. Connectors and the control link work the same either way.
 
-Enabling `-allow-origins` makes routing ticket-only for all clients. The relay opens a route only when a client dials `<ticket>.<route-id>.<domain>` from the IP address that received the ticket. Direct dials to `<route-id>.<domain>` (including native clients like `quic-echo` or Go programs) are silently dropped and time out. Use a separate relay without `-allow-origins` if you need direct native QUIC access. With `-debug`, the relay logs a count of dropped unticketed Initial packets at most once every 10 seconds.
+Enabling `-allow-origins` makes routing ticket-only for all clients. The relay opens a route only when a client dials `<ticket>.<route-id>.<domain>` from the IP address that received the ticket. Direct dials to `<route-id>.<domain>` (including native clients like `quic-echo` or Go programs) are silently dropped and time out. A program with a [route pass](#programs) gets a ticket of its own; a program without one needs a relay without `-allow-origins`. With `-debug`, the relay logs a count of dropped unticketed Initial packets at most once every 10 seconds.
 
 ## Relay setup
 
@@ -52,14 +52,14 @@ In TinyGo, call `browser.Dial(ctx, backendURL, browser.Options{RelayURL: relayUR
 
 ## Ticket lifecycle
 
-1. The browser sends a CORS `POST` to `/v1/routes/<route-id>`. The relay verifies `Origin` against `-allow-origins` and requires [Fetch Metadata](https://www.w3.org/TR/fetch-metadata/) (`Sec-Fetch-Mode: cors` and `Sec-Fetch-Dest: empty`). `OPTIONS` preflights never issue tickets.
+1. The browser sends a CORS `POST` to `/v1/routes/<route-id>`. The relay verifies `Origin` against `-allow-origins` and requires [Fetch Metadata](https://www.w3.org/TR/fetch-metadata/) (`Sec-Fetch-Mode: cors` and `Sec-Fetch-Dest: empty`). `OPTIONS` preflights never issue tickets. A request with no `Origin` is a [program's](#programs).
 2. If the connector is attached, the relay returns HTTP `201` (`Cache-Control: no-store`) with a random 128-bit hex ticket label, plus the base64-encoded route statement in the `Vagus-Statement` header when available (saving a separate `/v1/statements/<route-id>` fetch). The ticket is bound to the client's source IP and the current connector session, and expires after 30 seconds or if the connector disconnects.
-3. On the public UDP socket, packets from unknown source IPs without an outstanding ticket are dropped before QUIC Initial decryption. When a valid packet arrives, the relay checks that `ClientHello` offers `h3` and that SNI matches `<ticket>.<route-id>.<domain>`, then consumes the ticket atomically.
+3. On the public UDP socket, packets from unknown source IPs without an outstanding ticket are dropped before QUIC Initial decryption. When a valid packet arrives, the relay checks that SNI matches `<ticket>.<route-id>.<domain>` and, for a ticket a page got, that `ClientHello` offers `h3`, then consumes the ticket atomically.
 4. Once opened, the route forwards encrypted datagrams for that client `IP:port` with the standard 2-minute idle timeout. The 30-second ticket lifetime applies only to opening the route; established sessions stay open past it.
 
 Every relay with an HTTPS listener also serves route statements at `GET /v1/statements/<route-id>` with `Access-Control-Allow-Origin: *` (no `Origin` check, since statements are self-authenticating).
 
-Fetch Metadata and the `h3` ALPN filter casual scripts, but custom native clients can forge both. Admission gates UDP route creation only; your service must still check WebTransport `Origin` headers and authenticate users.
+Fetch Metadata and the `h3` ALPN filter casual scripts, but custom native clients can forge both; a program that holds a route pass needs neither. Admission gates UDP route creation only; your service must still check WebTransport `Origin` headers and authenticate users.
 
 ## Limits and HTTP responses
 
@@ -70,7 +70,8 @@ Fetch Metadata and the `h3` ALPN filter casual scripts, but custom native client
 | Statement reads (`GET /v1/statements/<id>`) | 120/min per IPv4 address or IPv6 `/64` |
 | Pass / clearance requests | 10/min per client key; 4,096 keys total (1,024 per route or per origin) |
 | Turnstile Siteverify | 4-second timeout, 32 concurrent verifications |
-| HTTP `401` | Pass or clearance rejected (client falls back to `getChallenge`, or retries once on clock skew > 1 min) |
+| HTTP `401` | Pass or clearance rejected (client falls back to `getChallenge`, or retries once on clock skew > 1 min); a program's request without a pass |
+| HTTP `403` | `Origin` not allowed, or missing Fetch Metadata; to a program, a relay without program admission |
 | HTTP `429` | Rate limit or table cap exceeded |
 | HTTP `503` (`Retry-After: 60`) | Relay overloaded on memory |
 
@@ -89,6 +90,26 @@ When a relay requires a challenge (such as Turnstile), passes and clearances let
 | Privacy | Relay sees the client's public key across ticket requests | Relay sees the client's public key while the clearance lasts |
 
 `Origin`, Fetch Metadata, per-IP rate limits, and ticket caps still apply. Neither a pass nor a clearance authorizes a client at the application layer; to revoke a client, reject it in your service and stop issuing passes.
+
+### Programs
+
+A program (a Go service, a CLI, anything that isn't a page) asks for a ticket with a route pass and no `Origin` header. The relay takes such a request only with a pass-signed body (`Content-Type: application/vnd.vagus.admission+msgpack`): no Fetch Metadata, no challenge, no clearance, and no CORS headers in the answer. Its ticket works like a page's (bound to the client's IP, the route's current connector and 30 seconds, used once), except that the QUIC `ClientHello` may offer any ALPN. A ticket a page got still needs `h3`. Per-IP rate limits and the pass's 10 requests a minute apply.
+
+A relay from before program admission answers such a request `403`. In Go, `pkg/admit` makes the request and tells the two apart:
+
+```go
+t, err := admit.Fetch(ctx, http.DefaultClient, admit.Request{
+	Relay: "https://control.relay.example.com",
+	Host:  routeID + ".relay.example.com",
+	Pass:  pass, // signed by the service for this client's key
+	Sign:  func(m []byte) ([]byte, error) { return ed25519.Sign(clientKey, m), nil },
+	At:    time.Now(),
+})
+// errors.Is(err, admit.ErrNotOffered): the relay admits pages only.
+// Then dial the relay's public UDP address with SNI t.ServerName.
+```
+
+On a `401` whose `Date` is more than a minute from `At`, `admit.Fetch` signs once more at the relay's time. The relay logs no pass contents.
 
 ### Using a pass
 

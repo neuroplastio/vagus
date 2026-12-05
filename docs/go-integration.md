@@ -29,6 +29,7 @@ go get neuroplast.io/vagus/pkg/connector@latest
 | `pkg/session` | Multiplexed streams over Noise NKhfs for WebSocket fallback (`neuroplast.io/vagus/pkg/session`) |
 | `pkg/noise` | `Noise_NKhfs_25519+MLKEM1024_ChaChaPoly_SHA256` handshake and transport (`neuroplast.io/vagus/pkg/noise`) |
 | `pkg/handoff` | Short-lived encrypted route invitations, stdlib only (`neuroplast.io/vagus/pkg/handoff`) |
+| `pkg/admit` | A program's ticket at a relay with browser admission, from a route pass (`neuroplast.io/vagus/pkg/admit`, see [Programs](admission.md#programs)) |
 
 For browser Wasm clients (`pkg/browser`), see [Browser client](browser.md). For native peer invitations (`pkg/handoff`), see [Native handoff](native-handoff.md#embed-in-go).
 

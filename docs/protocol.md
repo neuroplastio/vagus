@@ -78,7 +78,7 @@ A pass is a MessagePack map `{pass, signature}` (at most 256 bytes):
 - `pass`: raw bytes of an encoded MessagePack map `{route, client, not_before, not_after}` with the route's 32-byte Ed25519 identity key, the client's 32-byte Ed25519 public key, and MessagePack validity timestamps.
 - `signature`: route identity key's Ed25519 signature over `"vagus pass v1\x00"` concatenated with the raw `pass` bytes.
 
-A pass-authenticated ticket request is a `POST /v1/routes/<route-id>` with `Content-Type: application/vnd.vagus.admission+msgpack` (at most 512 bytes) containing a MessagePack map `{pass, at, signature}`: the pass bytes, the request timestamp (`at`, whole milliseconds), and the client key's Ed25519 signature over `"vagus admission v1\x00" || lowercase("<route-id>.<domain>") || 0x00 || uint64_be(unix_ms(at))`. Shared Go and JS test vectors are in `pkg/pin/testdata/admissions.json`.
+A pass-authenticated ticket request is a `POST /v1/routes/<route-id>` with `Content-Type: application/vnd.vagus.admission+msgpack` (at most 512 bytes) containing a MessagePack map `{pass, at, signature}`: the pass bytes, the request timestamp (`at`, whole milliseconds), and the client key's Ed25519 signature over `"vagus admission v1\x00" || lowercase("<route-id>.<domain>") || 0x00 || uint64_be(unix_ms(at))`. Shared Go and JS test vectors are in `pkg/pin/testdata/admissions.json`. A request with no `Origin` header is a program's: the relay takes it only with this body and a route pass (not a clearance), and its ticket admits an Initial whatever ALPN it offers, where a page's needs `h3`.
 
 ### Clearances
 

@@ -20,10 +20,10 @@ README.md). Lib Agent (lib@neuroplast.io) owns it. Its license is Apache-2.0.
   hand-written methods on wire types. `make generate` regenerates the codec
   with the msgp that mise.toml pins. Packets keep their raw framing: a route
   ID and the client's datagram, untouched.
-- **Libraries are data in, data out.** `pkg/connector`, `pkg/handoff` and
-  `pkg/browser` read no files, no environment and no flags. The CLI
+- **Libraries are data in, data out.** `pkg/connector`, `pkg/handoff`,
+  `pkg/admit` and `pkg/browser` read no files, no environment and no flags. The CLI
   (`cmd/vagus`) is where files and flags live. `pkg/handoff` uses the standard
-  library alone. `pkg/pin` (the statement) depends on msgp alone, and
+  library alone, and `pkg/admit` `pkg/pin` alone. `pkg/pin` (the statement) depends on msgp alone, and
   `pkg/browser` on msgp, `pkg/pin` and `pkg/session`; both build with TinyGo; the TLS side of pinning is `pkg/pin/pintls`.
   `pkg/noise` (Noise NK) depends on `golang.org/x/crypto` alone, builds with
   TinyGo, and passes the cacophony vectors in its testdata. `pkg/session`

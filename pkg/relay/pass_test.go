@@ -185,3 +185,77 @@ func TestClearanceAfterChallenge(t *testing.T) {
 		t.Fatal("a relay without a challenge keeps a clearance key")
 	}
 }
+
+// A request with no Origin is a program's: only a route's pass admits it,
+// with no Fetch metadata and no CORS answer, and its ticket is marked for
+// any ALPN. A page's ticket stays h3's.
+func TestProgramAdmission(t *testing.T) {
+	const origin = "https://app.example"
+	routePub, routeKey, _ := ed25519.GenerateKey(rand.Reader)
+	clientPub, clientKey, _ := ed25519.GenerateKey(rand.Reader)
+	id := pin.RouteID(routePub)
+	ip := netip.MustParseAddr("192.0.2.1")
+	i, err := newIssuer(Admission{Origins: []string{origin}, AttemptsPerMinute: 100, Verify: func(context.Context, string, string, string, netip.Addr) bool { return true }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := router{issuer: i, endpoints: map[string]*connector{id: new(connector)}, suffix: ".relay.example"}
+	now := time.Now()
+	pass, err := pin.SignPass(routeKey, clientPub, now.Add(-time.Hour), now.Add(time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := now
+	signed := func() []byte {
+		at = at.Add(time.Millisecond)
+		b, err := pin.SignAdmission(pass, id+".relay.example", at, func(m []byte) ([]byte, error) { return ed25519.Sign(clientKey, m), nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	serve := func(method string, header http.Header, body []byte) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(method, "/v1/routes/"+id, bytes.NewReader(body))
+		req.RemoteAddr = netip.AddrPortFrom(ip, 4321).String()
+		maps.Copy(req.Header, header)
+		res := httptest.NewRecorder()
+		r.ServeHTTP(res, req)
+		return res
+	}
+	program := http.Header{"Content-Type": {AdmissionContentType}}
+	res := serve(http.MethodPost, program, signed())
+	if res.Code != http.StatusCreated || res.Header().Get("Access-Control-Allow-Origin") != "" {
+		t.Fatalf("a program's pass: %d, %v", res.Code, res.Header())
+	}
+	if tk := i.tickets[res.Body.String()]; !tk.native || tk.endpoint != r.endpoints[id] {
+		t.Fatalf("ticket %+v", tk)
+	}
+	for name, tt := range map[string]struct {
+		method string
+		header http.Header
+		body   []byte
+		want   int
+	}{
+		"no pass":                    {http.MethodPost, nil, nil, http.StatusUnauthorized},
+		"a challenge instead":        {http.MethodPost, http.Header{"Vagus-Challenge": {"solved"}}, nil, http.StatusUnauthorized},
+		"a pass under another type":  {http.MethodPost, http.Header{"Content-Type": {"application/octet-stream"}}, signed(), http.StatusUnauthorized},
+		"a bad pass":                 {http.MethodPost, program, []byte("not msgpack"), http.StatusUnauthorized},
+		"a preflight":                {http.MethodOptions, nil, nil, http.StatusMethodNotAllowed},
+		"an Origin it doesn't allow": {http.MethodPost, http.Header{"Origin": {"https://other.example"}, "Content-Type": {AdmissionContentType}}, signed(), http.StatusForbidden},
+		"two Origins":                {http.MethodPost, http.Header{"Origin": {origin, origin}, "Content-Type": {AdmissionContentType}}, signed(), http.StatusForbidden},
+	} {
+		if res := serve(tt.method, tt.header, tt.body); res.Code != tt.want {
+			t.Errorf("%s: %d, want %d", name, res.Code, tt.want)
+		}
+	}
+	page := http.Header{"Origin": {origin}, "Sec-Fetch-Mode": {"cors"}, "Sec-Fetch-Dest": {"empty"}, "Vagus-Challenge": {"solved"}}
+	res = serve(http.MethodPost, page, nil)
+	if res.Code != http.StatusCreated || i.tickets[res.Body.String()].native {
+		t.Fatalf("a page's ticket: %d, native %v", res.Code, i.tickets[res.Body.String()].native)
+	}
+	page = http.Header{"Origin": {origin}, "Content-Type": {AdmissionContentType}, "Sec-Fetch-Mode": {"cors"}, "Sec-Fetch-Dest": {"empty"}}
+	res = serve(http.MethodPost, page, signed())
+	if res.Code != http.StatusCreated || i.tickets[res.Body.String()].native {
+		t.Fatalf("a page's pass: %d, native %v", res.Code, i.tickets[res.Body.String()].native)
+	}
+}
