@@ -91,7 +91,7 @@ The client submits a clearance in the same `pass` field of a ticket request. Onl
 
 ### Round-trip probe
 
-`connector.Probe` opens a control connection, sends `hello` with a throwaway key, waits for `challenge`, and closes the connection without claiming a route.
+`connector.Probe` opens a control connection, sends `hello` with a throwaway key, waits for `challenge`, and closes the connection with application error `5` (`"probe"`) without claiming a route. The relay logs no failed admission for it.
 
 ## Client SNI routing and data flow
 

@@ -279,7 +279,9 @@ func (r *router) hold(ctx context.Context, c *quic.Conn) {
 	l, id, err := protocol.Admit(auth, c)
 	cancel()
 	if err != nil {
-		slog.Debug("admission failed", "claimed_route", id, "error", withoutAddresses(err))
+		if app, ok := errors.AsType[*quic.ApplicationError](err); !ok || !app.Remote || app.ErrorCode != protocol.CodeProbe {
+			slog.Debug("admission failed", "claimed_route", id, "error", withoutAddresses(err))
+		}
 		return
 	}
 	r.mu.Lock()

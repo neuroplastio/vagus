@@ -176,7 +176,7 @@ func Probe(ctx context.Context, address string, config *tls.Config) (time.Durati
 		return 0, err
 	}
 	rtt, err := protocol.Ping(ctx, c)
-	_ = c.CloseWithError(0, "probe")
+	_ = c.CloseWithError(protocol.CodeProbe, "probe")
 	return rtt, err
 }
 

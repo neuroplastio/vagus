@@ -319,3 +319,39 @@ func TestAdmitNamesTheClaimedRoute(t *testing.T) {
 		t.Fatalf("got %v", got.err)
 	}
 }
+
+// A probe's close reaches Admit as the probe's code, which the relay leaves
+// out of its failed admissions.
+func TestAdmitSeesAProbe(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cert, roots := testCert(t)
+	ln, err := quic.ListenAddr("127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{protocol.ALPN}, MinVersion: tls.VersionTLS13}, protocol.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	admitErr := make(chan error, 1)
+	go func() {
+		c, err := ln.Accept(ctx)
+		if err != nil {
+			admitErr <- err
+			return
+		}
+		defer func() { _ = c.CloseWithError(0, "") }()
+		_, _, err = protocol.Admit(ctx, c)
+		admitErr <- err
+	}()
+	c, err := quic.DialAddr(ctx, ln.Addr().String(), &tls.Config{ServerName: "control.test", RootCAs: roots, NextProtos: []string{protocol.ALPN}, MinVersion: tls.VersionTLS13}, protocol.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := protocol.Ping(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	_ = c.CloseWithError(protocol.CodeProbe, "probe")
+	if app, ok := errors.AsType[*quic.ApplicationError](<-admitErr); !ok || !app.Remote || app.ErrorCode != protocol.CodeProbe {
+		t.Fatal("the probe's close didn't reach Admit")
+	}
+}

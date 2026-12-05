@@ -21,6 +21,8 @@ const (
 const (
 	CodeFull     quic.ApplicationErrorCode = 3
 	CodeReplaced quic.ApplicationErrorCode = 4
+	// CodeProbe closes a round-trip probe once the challenge arrives.
+	CodeProbe quic.ApplicationErrorCode = 5
 )
 
 const (
