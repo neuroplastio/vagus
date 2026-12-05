@@ -2,6 +2,7 @@ package protocol_test
 
 import (
 	"context"
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/elliptic"
@@ -9,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"errors"
+	"io"
 	"math/big"
 	"net"
 	"testing"
@@ -258,5 +260,62 @@ func TestAdmitRefusesOversizeHello(t *testing.T) {
 	}
 	if err := <-admitErr; err == nil {
 		t.Fatal("admitted an oversize hello")
+	}
+}
+
+type failingSigner struct{ ed25519.PublicKey }
+
+func (s failingSigner) Public() crypto.PublicKey { return s.PublicKey }
+
+func (failingSigner) Sign(io.Reader, []byte, crypto.SignerOpts) ([]byte, error) {
+	return nil, errors.New("no key")
+}
+
+// A connector that can't sign closes the connection after the challenge, as
+// connector.Dial does. Admit names the route the hello claimed and the
+// connector's reason.
+func TestAdmitNamesTheClaimedRoute(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	cert, roots := testCert(t)
+	ln, err := quic.ListenAddr("127.0.0.1:0", &tls.Config{Certificates: []tls.Certificate{cert}, NextProtos: []string{protocol.ALPN}, MinVersion: tls.VersionTLS13}, protocol.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	type result struct {
+		id  string
+		err error
+	}
+	admitted := make(chan result, 1)
+	go func() {
+		c, err := ln.Accept(ctx)
+		if err != nil {
+			admitted <- result{err: err}
+			return
+		}
+		defer func() { _ = c.CloseWithError(0, "") }()
+		_, id, err := protocol.Admit(ctx, c)
+		admitted <- result{id, err}
+	}()
+	c, err := quic.DialAddr(ctx, ln.Addr().String(), &tls.Config{ServerName: "control.test", RootCAs: roots, NextProtos: []string{protocol.ALPN}, MinVersion: tls.VersionTLS13}, protocol.Config())
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := protocol.Prove(ctx, c, protocol.ModeStream, failingSigner{pub}, pub, false); err == nil {
+		t.Fatal("proved without a key")
+	}
+	_ = c.CloseWithError(1, "admission failed")
+	got := <-admitted
+	if got.id != protocol.RouteID(pub) {
+		t.Fatalf("route %q, want %q", got.id, protocol.RouteID(pub))
+	}
+	if app, ok := errors.AsType[*quic.ApplicationError](got.err); !ok || !app.Remote || app.ErrorMessage != "admission failed" {
+		t.Fatalf("got %v", got.err)
 	}
 }

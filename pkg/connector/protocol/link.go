@@ -202,6 +202,9 @@ func Prove(ctx context.Context, c *quic.Conn, mode string, signer crypto.Signer,
 	return l, nil
 }
 
+// Admit takes a connector's hello and checks its proof of the route key. Once
+// the hello is read, the route ID it returns is the hello's claim, with an
+// error too, so a refusal can say whose it was.
 func Admit(ctx context.Context, c *quic.Conn) (*Link, string, error) {
 	s, err := c.AcceptStream(ctx)
 	if err != nil {
@@ -221,31 +224,32 @@ func Admit(ctx context.Context, c *quic.Conn) (*Link, string, error) {
 	if err := hello.DecodeMsg(r); err != nil || len(hello.Key) != ed25519.PublicKeySize || (hello.Mode != ModeStream && hello.Mode != ModeDatagram) {
 		return nil, "", errors.New("invalid hello")
 	}
+	id := RouteID(hello.Key)
 	if hello.Mode == ModeDatagram && !c.ConnectionState().SupportsDatagrams.Remote {
-		return nil, "", errors.New("peer does not support datagrams")
+		return nil, id, errors.New("peer does not support datagrams")
 	}
 	var nonce [32]byte
 	if _, err := rand.Read(nonce[:]); err != nil {
-		return nil, "", err
+		return nil, id, err
 	}
 	if err := send(s, &msgChallenge{Nonce: nonce[:]}); err != nil {
-		return nil, "", err
+		return nil, id, err
 	}
 	var proof msgProof
 	if err := proof.DecodeMsg(r); err != nil {
-		return nil, "", errors.New("invalid proof")
+		return nil, id, fmt.Errorf("invalid proof: %w", err)
 	}
 	transcript, err := challenge(c, nonce[:], hello.Mode)
 	if err != nil {
-		return nil, "", err
+		return nil, id, err
 	}
 	if !ed25519.Verify(hello.Key, transcript, proof.Signature) {
-		return nil, "", errors.New("invalid connector signature")
+		return nil, id, errors.New("invalid connector signature")
 	}
 	held = true
 	l := newLink(c, s, hello.Mode, r)
 	l.sessions = hello.Sessions
-	return l, RouteID(hello.Key), nil
+	return l, id, nil
 }
 
 func (l *Link) Sessions() bool { return l.sessions }

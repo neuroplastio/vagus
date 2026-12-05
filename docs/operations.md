@@ -203,7 +203,7 @@ All subcommands accept `-h` and shut down cleanly on `SIGINT` or `SIGTERM`. For 
 | `-drain-idle` | `10s` | Quiet period with no bytes in either direction after which open routes and sessions count as idle during a drain |
 | `-disable-per-source-limits` | `false` | Lift per-IP/per-key rate and concurrency limits while keeping relay-wide caps; for [load testing](performance.md#load-testing-a-relay-vm) only (requires `-https` or `-admission`; never use on a public relay) |
 | `-turnstile-secret-file` | *(optional)* | Path to Cloudflare Turnstile secret file |
-| `-debug` | `false` | Log debug counts: Initials dropped for missing tickets (at most every 10s), failed connector admissions, and dropped return datagrams (no client IPs) |
+| `-debug` | `false` | Log debug counts: Initials dropped for missing tickets (at most every 10s), failed connector admissions with the route each claimed, and dropped return datagrams (no client IPs) |
 
 Setting `-allow-origins` makes routing ticket-only for every client; unticketed dials to `<route-id>.<domain>` are dropped silently. See [Browser admission](admission.md).
 
@@ -318,4 +318,4 @@ Because return paths are keyed by client UDP `IP:port` and initial routing reads
 
 `vagus connect` prints `admitted <route-id>` on admission and fatal errors to stderr on exit, and logs a one-time `WARN` per control link (`packet exceeds held datagram capacity`) if a packet is too large in `datagram` mode.
 
-`vagus relay` logs via `log/slog` and never logs client IP addresses. By default it emits periodic `relay load` lines, overload transitions, and `relay drain` lines (with counts and exit reason) at the start and end of a drain. `-debug` adds aggregate counts of Initials dropped for missing tickets (at most every 10s), failed connector admissions (`admission failed`), and undeliverable return datagrams (`drop return datagram`).
+`vagus relay` logs via `log/slog` and never logs client IP addresses. By default it emits periodic `relay load` lines, overload transitions, and `relay drain` lines (with counts and exit reason) at the start and end of a drain. `-debug` adds aggregate counts of Initials dropped for missing tickets (at most every 10s), failed connector admissions (`admission failed`, with the route ID the connector claimed and the cause, such as the connector's own close reason), and undeliverable return datagrams (`drop return datagram`).
